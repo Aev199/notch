@@ -3,7 +3,8 @@
 // «Входящие»; it need not be running. Format: Papka's docs/INBOX.md.
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, type PapkaProject } from "../lib/api";
-import { CloseIcon } from "./Icons";
+import { CloseIcon, ProjectIcon } from "./Icons";
+import { matchingProjects, initialProject, projectDestination } from "../lib/projectPicker";
 
 interface Props {
   /** What is sent, for the heading: «снимок», «текст», «ссылку на файл». */
@@ -14,9 +15,6 @@ interface Props {
   onClose: () => void;
 }
 
-/** Case- and ё-insensitive form for matching project names. */
-const fold = (s: string) => s.toLocaleLowerCase("ru").replace(/ё/g, "е");
-
 export function SendToProject({ what, send, onDone, onClose }: Props) {
   const [projects, setProjects] = useState<PapkaProject[] | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
@@ -25,30 +23,33 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const captionField = useRef<HTMLInputElement>(null);
+  const sending = useRef(false);
 
   useEffect(() => {
     api
       .papkaProjects()
       .then((list) => {
         setProjects(list.projects);
-        setChosen(list.last ?? list.projects[0]?.id ?? null);
+        setChosen(initialProject(list.projects, list.last));
         captionField.current?.focus();
       })
       .catch((e) => setError(errorText(e)));
   }, []);
 
-  const shown = (projects ?? []).filter((p) => !filter || fold(p.name).includes(fold(filter.trim())));
+  const shown = matchingProjects(projects ?? [], filter);
   const target = projects?.find((p) => p.id === chosen);
 
-  const submit = async () => {
-    if (!chosen || busy) return;
+  const submit = async (id = chosen) => {
+    if (!id || sending.current || !projects?.some(p => p.id === id)) return;
+    sending.current = true;
     setBusy(true);
     setError(null);
     try {
-      const name = await send(chosen, caption.trim());
+      const name = await send(id, caption.trim());
       onDone(`Отправлено в «${name}»`);
     } catch (e) {
       setError(errorText(e));
+      sending.current = false;
       setBusy(false);
     }
   };
@@ -62,8 +63,8 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
       // Only this panel closes, not the island or the capture.
       e.stopPropagation();
       e.preventDefault();
-      onClose();
-    } else if (e.key === "Enter") {
+      if (!sending.current) onClose();
+    } else if (e.key === "Enter" && !e.nativeEvent.isComposing && !(e.target instanceof HTMLButtonElement)) {
       e.stopPropagation();
       e.preventDefault();
       void submit();
@@ -73,15 +74,15 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
   return (
     <div className="papka-send" onPointerDown={(e) => e.stopPropagation()} onKeyDown={keys}>
       <div className="papka-head">
-        <span>В проект Papka: {what}</span>
-        <button className="icon-btn small" title="Закрыть (Esc)" onClick={onClose}>
+        <span className="papka-heading"><ProjectIcon /> В проект: {what}</span>
+        <button className="icon-btn small" title="Закрыть (Esc)" aria-label="Закрыть" disabled={busy} onClick={onClose}>
           <CloseIcon width={13} height={13} />
         </button>
       </div>
       {projects === null && !error && <p className="dim">Читаю список проектов…</p>}
       {projects && projects.length === 0 && <p className="dim">В Papka пока нет проектов: создайте проект в её боковой панели.</p>}
-      {projects && projects.length > 6 && (
-        <input className="papka-filter" value={filter} placeholder="Найти проект" spellCheck={false} onChange={(e) => setFilter(e.target.value)} />
+      {projects && projects.length > 1 && (
+        <input className="papka-filter" value={filter} placeholder="Название или путь проекта" aria-label="Найти проект" disabled={busy} spellCheck={false} onChange={(e) => setFilter(e.target.value)} />
       )}
       {projects && projects.length > 0 && (
         <div className="papka-list">
@@ -90,10 +91,12 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
               key={p.id}
               className={`papka-project${p.id === chosen ? " active" : ""}`}
               title={`Входящие: ${p.inbox}`}
+              aria-pressed={p.id === chosen}
+              disabled={busy}
               onClick={() => setChosen(p.id)}
               onDoubleClick={() => {
                 setChosen(p.id);
-                void submit();
+                void submit(p.id);
               }}
             >
               {p.name}
@@ -107,13 +110,14 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
         className="papka-caption"
         value={caption}
         placeholder="Подпись: зачем сохранено (можно пусто)"
+        aria-label="Подпись записи" disabled={busy}
         spellCheck={false}
         maxLength={500}
         onChange={(e) => setCaption(e.target.value)}
       />
       <div className="papka-foot">
-        <span className={error ? "error" : "dim"} title={target?.inbox}>
-          {error ?? (target ? `в «Входящие» проекта «${target.name}»` : "")}
+        <span className={error ? "error" : "dim"} title={target?.inbox} role={error ? "alert" : "status"}>
+          {error ?? (target ? projectDestination(target) : "")}
         </span>
         <button className="btn primary" disabled={!chosen || busy} onClick={() => void submit()}>
           {busy ? "Отправляю…" : "Отправить"}

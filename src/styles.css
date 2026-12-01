@@ -1114,3 +1114,8 @@ html.no-anim *::after {
     border-color: rgba(138, 180, 255, 0.45);
   }
 }
+
+/* Project actions share the vocabulary with Papka, not its window chrome. */
+.papka-heading { display: inline-flex; align-items: center; gap: 6px; }
+.papka-project:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.papka-project:disabled { cursor: default; opacity: .65; }

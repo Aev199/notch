@@ -46,6 +46,7 @@ export interface PapkaProject {
   id: string;
   name: string;
   inbox: string;
+  root?: string | null;
 }
 
 export interface PapkaProjects {

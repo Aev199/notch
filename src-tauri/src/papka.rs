@@ -22,6 +22,7 @@ pub struct ProjectView {
     pub id: String,
     pub name: String,
     pub inbox: String,
+    pub root: Option<String>,
 }
 
 fn registry() -> PathBuf {
@@ -52,7 +53,7 @@ pub fn papka_projects(state: State<'_, Shared>) -> Result<ProjectList, String> {
     Ok(ProjectList {
         projects: projects
             .into_iter()
-            .map(|p| ProjectView { inbox: p.inbox.display().to_string(), id: p.id, name: p.name })
+            .map(|p| ProjectView { inbox: p.inbox.display().to_string(), root: p.root.map(|root| root.display().to_string()), id: p.id, name: p.name })
             .collect(),
         last,
     })
