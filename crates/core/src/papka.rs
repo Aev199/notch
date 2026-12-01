@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const REGISTRY_FILE: &str = "projects.json";
+pub const ACTIVE_FILE: &str = "active-project.json";
 /// The project chosen last, beside Notch's other files.
 pub const LAST_FILE: &str = "notch.papka.json";
 const FORMAT: u32 = 1;
@@ -61,6 +62,16 @@ pub fn projects(registry: &Path) -> Result<Vec<Project>, String> {
         .filter_map(|entry| serde_json::from_value::<Project>(entry).ok())
         .filter(|p| !p.id.is_empty() && !p.name.is_empty())
         .collect())
+}
+
+/// Optional local hint from Papka; invalid or outdated hints never prevent sending.
+pub fn active_project(registry: &Path, projects: &[Project]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Active { format: u32, project_id: Option<String> }
+    let raw = fs::read_to_string(registry.parent()?.join(ACTIVE_FILE)).ok()?;
+    let active: Active = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    if active.format != FORMAT { return None; }
+    active.project_id.filter(|id| projects.iter().any(|p| &p.id == id))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +227,27 @@ mod tests {
 
     fn at(time: &str) -> chrono::DateTime<chrono::FixedOffset> {
         chrono::DateTime::parse_from_rfc3339(time).unwrap()
+    }
+
+    #[test]
+    fn active_context_is_optional_and_validated_against_registry() {
+        let base = dir("active-context");
+        let registry = base.join(REGISTRY_FILE);
+        let context = base.join(ACTIVE_FILE);
+        let project = Project { id: "p-1".into(), name: "Project".into(), root: None, inbox: base.join("inbox") };
+        let list = vec![project];
+        assert_eq!(active_project(&registry, &list), None);
+        for (raw, expected) in [
+            (r#"{"format":1,"project_id":"p-1"}"#, Some("p-1".to_string())),
+            (r#"{"format":1,"project_id":"deleted"}"#, None),
+            (r#"{"format":1,"project_id":null}"#, None),
+            (r#"{"format":2,"project_id":"p-1"}"#, None),
+            ("{broken", None),
+        ] {
+            fs::write(&context, raw).unwrap();
+            assert_eq!(active_project(&registry, &list), expected);
+        }
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

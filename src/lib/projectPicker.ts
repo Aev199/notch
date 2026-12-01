@@ -4,7 +4,8 @@ export function matchingProjects(projects: PapkaProject[], filter: string): Papk
   const q = fold(filter.trim());
   return projects.filter(p => !q || [p.name, p.root ?? "", p.inbox].some(s => fold(s).includes(q)));
 }
-export function initialProject(projects: PapkaProject[], last: string | null): string | null {
+export function initialProject(projects: PapkaProject[], last: string | null, active?: string | null): string | null {
+  if (active && projects.some(p => p.id === active)) return active;
   return projects.some(p => p.id === last) ? last : projects[0]?.id ?? null;
 }
 export function projectDestination(p: PapkaProject): string {

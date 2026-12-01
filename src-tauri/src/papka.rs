@@ -15,6 +15,7 @@ pub struct ProjectList {
     pub projects: Vec<ProjectView>,
     /// The project chosen last time, if it is still there.
     pub last: Option<String>,
+    pub active: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -48,7 +49,9 @@ fn send(state: &Shared, id: &str, payload: Payload<'_>, caption: &str, source: &
 /// Papka's projects for the «В проект…» list.
 #[tauri::command]
 pub fn papka_projects(state: State<'_, Shared>) -> Result<ProjectList, String> {
-    let projects = papka::projects(&registry())?;
+    let registry = registry();
+    let projects = papka::projects(&registry)?;
+    let active = papka::active_project(&registry, &projects);
     let last = papka::last_project(&state.data_dir).filter(|id| projects.iter().any(|p| &p.id == id));
     Ok(ProjectList {
         projects: projects
@@ -56,6 +59,7 @@ pub fn papka_projects(state: State<'_, Shared>) -> Result<ProjectList, String> {
             .map(|p| ProjectView { inbox: p.inbox.display().to_string(), root: p.root.map(|root| root.display().to_string()), id: p.id, name: p.name })
             .collect(),
         last,
+        active,
     })
 }
 

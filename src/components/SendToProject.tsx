@@ -18,6 +18,7 @@ interface Props {
 export function SendToProject({ what, send, onDone, onClose }: Props) {
   const [projects, setProjects] = useState<PapkaProject[] | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
+  const [active, setActive] = useState<string | null>(null);
   const [caption, setCaption] = useState("");
   const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -30,7 +31,8 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
       .papkaProjects()
       .then((list) => {
         setProjects(list.projects);
-        setChosen(initialProject(list.projects, list.last));
+        setActive(list.active ?? null);
+        setChosen(initialProject(list.projects, list.last, list.active));
         captionField.current?.focus();
       })
       .catch((e) => setError(errorText(e)));
@@ -90,7 +92,7 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
             <button
               key={p.id}
               className={`papka-project${p.id === chosen ? " active" : ""}`}
-              title={`Входящие: ${p.inbox}`}
+              title={`${p.id === active ? 'Активный проект Papka · ' : ''}Входящие: ${p.inbox}`}
               aria-pressed={p.id === chosen}
               disabled={busy}
               onClick={() => setChosen(p.id)}
@@ -99,7 +101,7 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
                 void submit(p.id);
               }}
             >
-              {p.name}
+              {p.id === active ? '● ' : ''}{p.name}
             </button>
           ))}
           {shown.length === 0 && <span className="dim">ничего не найдено</span>}

@@ -53,6 +53,7 @@ export interface PapkaProjects {
   projects: PapkaProject[];
   /** Chosen last time, if still there. */
   last: string | null;
+  active?: string | null;
 }
 
 export interface Settings {
