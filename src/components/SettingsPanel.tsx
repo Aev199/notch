@@ -17,6 +17,18 @@ const PROVIDERS: { id: Provider; name: string }[] = [
   { id: "llm", name: "Локальная модель" },
 ];
 
+const LIMITS = {
+  shelfLimit: { label: "Скриншотов на полке", min: 1, max: 100 },
+  textLimit: { label: "Текстов в истории", min: 5, max: 100 },
+  idleSeconds: { label: "Через, секунд", min: 1, max: 600 },
+} as const;
+type Limit = keyof typeof LIMITS;
+
+function validLimit(key: Limit, value: number) {
+  const { min, max } = LIMITS[key];
+  return Number.isInteger(value) && value >= min && value <= max;
+}
+
 export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutostart }: Props) {
   const [draft, setDraft] = useState(settings);
   const [saving, setSaving] = useState(false);
@@ -29,12 +41,24 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
     setStatus(null);
   };
 
+  // Empty numeric input is not zero: clamping zero to one would prune
+  // nearly the entire shelf. Keep blanks editable, never submit them.
+  const values = !draft.idleThin && !validLimit("idleSeconds", draft.idleSeconds)
+    ? { ...draft, idleSeconds: settings.idleSeconds }
+    : draft;
+  const invalid = (Object.keys(LIMITS) as Limit[]).find((key) => !validLimit(key, values[key]));
+  const issue = invalid && LIMITS[invalid];
+  const feedback = issue
+    ? { ok: false, text: `${issue.label}: целое число от ${issue.min} до ${issue.max}` }
+    : status;
+  const changed = JSON.stringify(values) !== JSON.stringify(settings);
+
   const save = async () => {
-    if (saving) return;
+    if (!changed || invalid || saving) return;
     setSaving(true);
     setStatus(null);
     try {
-      const saved = await api.saveSettings(draft);
+      const saved = await api.saveSettings(values);
       onSaved(saved);
       setStatus({ ok: true, text: "Сохранено" });
     } catch (e) {
@@ -52,7 +76,23 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
     }
   };
 
-  const changed = JSON.stringify(draft) !== JSON.stringify(settings);
+  const numberRow = (key: Limit) => {
+    const { label, min, max } = LIMITS[key];
+    return (
+      <label className="row">
+        <span>{label}</span>
+        <input
+          type="number"
+          min={min}
+          max={max}
+          value={Number.isNaN(draft[key]) ? "" : draft[key]}
+          aria-invalid={!validLimit(key, draft[key])}
+          aria-describedby={invalid === key ? "settings-feedback" : undefined}
+          onChange={(e) => set(key, e.currentTarget.valueAsNumber)}
+        />
+      </label>
+    );
+  };
 
   const fields = (
     <fieldset className="settings" disabled={saving}>
@@ -123,14 +163,8 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
           <input value={draft.historyHotkey} placeholder="Ctrl+Alt+B" onChange={(e) => set("historyHotkey", e.target.value)} />
         </label>
         <p className="hint">Открывает «Буфер» с курсором в поиске: стрелки выбирают, Enter вставляет. Пусто — выключено.</p>
-        <label className="row">
-          <span>Скриншотов на полке</span>
-          <input type="number" min={1} max={100} value={draft.shelfLimit} onChange={(e) => set("shelfLimit", Number(e.target.value))} />
-        </label>
-        <label className="row">
-          <span>Текстов в истории</span>
-          <input type="number" min={5} max={100} value={draft.textLimit} onChange={(e) => set("textLimit", Number(e.target.value))} />
-        </label>
+        {numberRow("shelfLimit")}
+        {numberRow("textLimit")}
         <label className="check">
           <input type="checkbox" checked={draft.persistTextHistory} onChange={(e) => set("persistTextHistory", e.target.checked)} />
           <span>Хранить историю текста между запусками (в файле рядом с программой)</span>
@@ -148,12 +182,7 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
           <input type="checkbox" checked={draft.idleThin} onChange={(e) => set("idleThin", e.target.checked)} />
           <span>Сворачивать в тонкую полосу при бездействии</span>
         </label>
-        {draft.idleThin && (
-          <label className="row">
-            <span>Через, секунд</span>
-            <input type="number" min={1} max={600} value={draft.idleSeconds} onChange={(e) => set("idleSeconds", Number(e.target.value))} />
-          </label>
-        )}
+        {draft.idleThin && numberRow("idleSeconds")}
         <label className="check">
           <input type="checkbox" checked={draft.followCursor} onChange={(e) => set("followCursor", e.target.checked)} />
           <span>Показывать на том мониторе, где курсор (иначе — на основном)</span>
@@ -178,12 +207,12 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
     <div className="settings-panel" aria-busy={saving}>
       {fields}
       <div className="settings-foot">
-        <button className="btn primary" disabled={!changed || saving} onClick={() => void save()}>
+        <button className="btn primary" disabled={!changed || !!invalid || saving} onClick={() => void save()}>
           {saving ? "Сохраняю…" : "Сохранить"}
         </button>
-        {status && (
-          <span className={status.ok ? "ok" : "error"} role={status.ok ? "status" : "alert"} title={status.text}>
-            {status.text}
+        {feedback && (
+          <span id="settings-feedback" className={feedback.ok ? "ok" : "error"} role={feedback.ok ? "status" : "alert"} title={feedback.text}>
+            {feedback.text}
           </span>
         )}
         <span className="push" />

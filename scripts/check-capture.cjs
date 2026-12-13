@@ -32,6 +32,37 @@ async function checkSettings(page) {
   assert.equal(await save.isDisabled(), true);
   assert.equal(await capture.isEnabled(), true);
   console.log("Settings: Save stays visible; one request per click; error retains draft, retry succeeds");
+
+  const saves = () => page.evaluate(() => window.calls.filter((cmd) => cmd === "save_settings").length);
+  for (const [label, original, low, high] of [
+    ["Скриншотов на полке", 30, 1, 100],
+    ["Текстов в истории", 30, 5, 100],
+    ["Через, секунд", 4, 1, 600],
+  ]) {
+    const field = page.getByRole("spinbutton", { name: label });
+    const before = await saves();
+    for (const value of ["", String(low - 1), "7.5", String(high + 1)]) {
+      await field.fill(value);
+      if (await save.isEnabled()) await save.click();
+      assert.equal(await saves(), before, label + ": invalid limit reached the backend");
+      assert.equal(await field.getAttribute("aria-invalid"), "true");
+      assert.match(await problem.textContent(), new RegExp(low + ".*" + high));
+      if (value === "") assert.equal(await field.inputValue(), "");
+    }
+    for (const value of [low, high]) {
+      await field.fill(String(value));
+      assert.ok(await save.isEnabled());
+    }
+    await field.fill(String(original));
+    assert.equal(await save.isDisabled(), true);
+  }
+  await page.getByRole("spinbutton", { name: "Через, секунд" }).fill("");
+  await page.getByRole("checkbox", { name: /Сворачивать в тонкую полосу/ }).uncheck();
+  await save.click();
+  assert.equal(await page.evaluate(() => window.saving.settings.idleSeconds), 4);
+  await page.evaluate(() => window.saving.resolve(window.saving.settings));
+  await page.getByText("Сохранено", { exact: true }).waitFor();
+  console.log("Settings: empty, out-of-range and fractional limits cannot prune the shelf or history");
 }
 
 async function check(browser) {

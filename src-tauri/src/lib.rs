@@ -593,7 +593,7 @@ fn failed_settings_write_restores_the_previous_shortcuts() {
 
 #[tauri::command]
 fn save_settings(new: Settings, app: AppHandle, state: State<'_, Shared>) -> Result<Settings, String> {
-    let new = new.sanitized();
+    let new = new.checked_for_save()?;
     let old = lock(&state.settings).clone();
     save_with_hotkeys(&old, &new, &state.data_dir.join(SETTINGS_FILE), |s| register_hotkeys(&app, s))?;
     lock(&state.texts).set_limit(new.text_limit);

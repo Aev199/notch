@@ -719,6 +719,10 @@ textarea {
   border-color: var(--accent);
 }
 
+.row input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
 .check {
   display: flex;
   align-items: center;

@@ -98,6 +98,17 @@ impl Settings {
         self
     }
 
+    /// A hand-edited file can be repaired on load. A live request, however,
+    /// must not silently clamp an empty limit to 1 and evict screenshots.
+    pub fn checked_for_save(self) -> Result<Self, String> {
+        let limits = (self.shelf_limit, self.text_limit, self.idle_seconds);
+        let clean = self.sanitized();
+        if limits != (clean.shelf_limit, clean.text_limit, clean.idle_seconds) {
+            return Err("Проверьте ограничения полки, истории и время сворачивания".into());
+        }
+        Ok(clean)
+    }
+
     /// Reads the file; a missing or broken file gives the defaults (a broken
     /// file is kept aside as `.bak` so nothing typed by the user is lost).
     pub fn load(path: &Path) -> Self {
@@ -191,6 +202,19 @@ mod tests {
         assert_eq!(loaded.provider, Provider::Llm);
         assert_eq!(loaded.hotkey, "Ctrl+Alt+T");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn live_limits_are_never_silently_clamped() {
+        for invalid in [
+            Settings { shelf_limit: 0, ..Default::default() },
+            Settings { text_limit: 4, ..Default::default() },
+            Settings { idle_seconds: 601, ..Default::default() },
+        ] {
+            assert!(invalid.checked_for_save().is_err());
+        }
+        let edge = Settings { shelf_limit: 1, text_limit: 100, idle_seconds: 600, ..Default::default() };
+        assert_eq!(edge.clone().checked_for_save().unwrap(), edge);
     }
 
     #[test]
