@@ -139,6 +139,45 @@ async function checkHistory(page) {
   console.log("History: reordering preserves the target; removing it requires a fresh selection");
 }
 
+async function checkTranslation(page) {
+  await page.goto("https://notch.test/index.html");
+  await page.getByRole("button", { name: "Перевод", exact: true }).click();
+  const field = page.locator(".translate textarea");
+  const copy = page.getByTitle("Скопировать перевод");
+  const paste = page.getByTitle("Вставить перевод туда, где стоит курсор");
+  const preview = page.locator(".result-text");
+  const start = async (text) => {
+    await field.fill(text);
+    await field.press("Control+Enter");
+    await page.waitForFunction((text) => window.pendingTranslation?.text === text, text);
+  };
+  const complete = (text) => page.evaluate((text) => {
+    window.pendingTranslation.resolve({ text, from: "ru", to: "en", provider: "google" });
+    return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  }, text);
+  await start("Один");
+  await field.fill("");
+  await complete("One");
+  assert.equal(await copy.isDisabled(), true, "Clearing the field allowed a late translation to be copied");
+  assert.equal(await preview.textContent(), "Перевод");
+  await start("Два");
+  await complete("Two");
+  await copy.click();
+  await start("Три");
+  assert.equal(await preview.textContent(), "Two", "Keep the previous result as a dim preview");
+  assert.equal(await paste.isDisabled(), true);
+  await preview.click();
+  await field.fill("Четыре");
+  await complete("Three");
+  assert.equal(await copy.isDisabled(), true);
+  assert.equal(await preview.textContent(), "Two", "A stale answer replaced the dim preview");
+  await page.waitForFunction(() => window.pendingTranslation?.text === "Четыре");
+  await complete("Four");
+  await paste.click();
+  assert.deepEqual(await page.evaluate(() => window.transfers), [["copy_text", "Two"], ["paste_text", "Four"]]);
+  console.log("Translation: clear and new typing invalidate old replies; dim preview cannot copy or paste");
+}
+
 async function check(browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.setDefaultTimeout(5000);
@@ -196,6 +235,12 @@ async function check(browser) {
             };
           case "update_info":
             return { version: "0.1.41", status: { state: "idle" }, hasPrevious: false };
+          case "translate":
+            return new Promise((resolve, reject) => { window.pendingTranslation = { text: args.text, resolve, reject }; });
+          case "paste_text":
+          case "copy_text":
+            (window.transfers ??= []).push([cmd, args.text]);
+            return;
           case "paste_entry":
             window.pasted.push(args.id);
             return;
@@ -274,6 +319,7 @@ async function check(browser) {
 
   await checkSettings(page);
   await checkHistory(page);
+  await checkTranslation(page);
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("https://notch.test/index.html?capture=1");
   await waitFor("capture_show");

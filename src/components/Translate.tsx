@@ -32,31 +32,40 @@ export function Translate({ incoming, provider, providerName }: Props) {
   const timer = useRef<number>();
   const field = useRef<HTMLTextAreaElement>(null);
 
+  // Keep the previous preview while waiting, but never copy it, paste it
+  // or restore it for a different source after changing tabs.
+  const current = busy ? null : result;
   memory.source = source;
-  memory.result = result;
+  memory.result = current;
 
-  const run = async (text: string) => {
+  const run = (text: string, delay = 0) => {
     window.clearTimeout(timer.current);
+    // Invalidate the previous reply immediately, including the debounce
+    // interval and the case where the field has been cleared.
+    const id = ++request.current;
     const trimmed = text.trim();
+    setBusy(!!trimmed);
+    setCopied(false);
+    setError(null);
     if (!trimmed) {
       setResult(null);
-      setError(null);
       return;
     }
-    const id = ++request.current;
-    setBusy(true);
-    setError(null);
-    try {
-      const t = await translate(trimmed, provider);
-      if (id === request.current) setResult(t);
-    } catch (e) {
-      if (id === request.current && !isSuperseded(e)) {
-        setResult(null);
-        setError(errorText(e));
+    const start = async () => {
+      try {
+        const t = await translate(trimmed, provider);
+        if (id === request.current) setResult(t);
+      } catch (e) {
+        if (id === request.current) {
+          setResult(null);
+          if (!isSuperseded(e)) setError(errorText(e));
+        }
+      } finally {
+        if (id === request.current) setBusy(false);
       }
-    } finally {
-      if (id === request.current) setBusy(false);
-    }
+    };
+    if (delay) timer.current = window.setTimeout(start, delay);
+    else void start();
   };
 
   // A request from the backend: fill the field, translate, maybe take the caret.
@@ -75,7 +84,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
         el.select();
       }
     }
-    if (text !== source || !result) void run(text);
+    if (text !== source || !current) run(text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming?.seq]);
 
@@ -83,26 +92,27 @@ export function Translate({ incoming, provider, providerName }: Props) {
 
   const onType = (value: string) => {
     setSource(value);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void run(value), AUTO_DELAY_MS);
+    run(value, AUTO_DELAY_MS);
   };
 
   const paste = async () => {
     const text = await api.clipboardText();
     if (text) {
       setSource(text);
-      void run(text);
+      run(text);
     }
   };
 
   const copy = async () => {
-    if (!result) return;
-    await api.copyText(result.text);
+    if (!current) return;
+    const id = request.current;
+    await api.copyText(current.text);
+    if (id !== request.current) return;
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1200);
   };
 
-  const [from, to] = result ? [result.from, result.to] : direction(source);
+  const [from, to] = current ? [current.from, current.to] : direction(source);
 
   return (
     <div className="translate">
@@ -125,7 +135,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
-              void run(source);
+              run(source);
             }
           }}
         />
@@ -137,23 +147,23 @@ export function Translate({ incoming, provider, providerName }: Props) {
           <button
             className="icon-btn small push"
             title="Вставить перевод туда, где стоит курсор"
-            disabled={!result}
-            onClick={() => result && void api.pasteText(result.text)}
+            disabled={!current}
+            onClick={() => current && void api.pasteText(current.text)}
           >
             <InsertIcon width={14} height={14} />
           </button>
           <button
             className="icon-btn small"
             title="Скопировать перевод"
-            disabled={!result}
+            disabled={!current}
             onClick={() => void copy()}
           >
             {copied ? <CheckIcon className="pop" width={14} height={14} /> : <CopyIcon width={14} height={14} />}
           </button>
         </div>
         <div
-          className={`result-text${error ? " error" : ""}${result ? " clickable" : ""}`}
-          title={result ? "Клик — скопировать" : undefined}
+          className={`result-text${error ? " error" : ""}${current ? " clickable" : ""}`}
+          title={current ? "Клик — скопировать" : undefined}
           onClick={() => void copy()}
         >
           {/* A new result (or error) fades in; while busy the old one pales. */}
