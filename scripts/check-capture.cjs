@@ -309,6 +309,55 @@ async function checkEditor(page) {
   assert.equal(await rotate.evaluate((el) => getComputedStyle(el).outlineWidth), "2px");
   await page.waitForFunction(() => document.querySelector(".ed-canvas").width === 180);
   console.log("Editor keyboard: selected text keeps Ctrl+C, unfocused copy exports, Space activates a button");
+
+  const another = (id) => page.evaluate((id) => window.testEvent("editor-open", id), id);
+  const shows = (n) => page.waitForFunction((n) => window.calls.filter((c) => c === "editor_show").length >= n, n);
+  const settle = () => page.evaluate(() => new Promise((done) => {
+    let left = 8;
+    const frame = () => --left ? requestAnimationFrame(frame) : done();
+    requestAnimationFrame(frame);
+  }));
+  await open();
+  await page.getByTitle("Обрезать (C)").click();
+  await another("slow");
+  await page.waitForFunction(() => window.pendingLoad);
+  await page.keyboard.press("Control+c");
+  await drag();
+  await another("b");
+  await shows(2);
+  await page.mouse.up();
+  assert.deepEqual(await sizes(), [], "Old image exported while a different one was requested");
+  await copy.click();
+  await page.waitForFunction(() => window.saved.length);
+  assert.deepEqual(await sizes(), [[240, 180]], "Old gesture became part of the new image");
+  await page.evaluate(() => window.pendingLoad());
+  await settle();
+  const failures = [];
+  if (await canvas.evaluate((el) => el.width) !== 240) failures.push("late image replaced newer selection");
+  if (await page.evaluate(() => window.calls.filter((c) => c === "editor_show").length) !== 2) failures.push("late image stole focus");
+  await open();
+  await page.evaluate(() => { window.slowOutput = true; });
+  await page.keyboard.press("Control+s");
+  await page.waitForFunction(() => window.finishOutput);
+  await another("b");
+  await shows(2);
+  await page.evaluate(() => window.finishOutput());
+  await settle();
+  if (await page.evaluate(() => window.calls.includes("plugin:window|close"))) failures.push("old save closed next image");
+  await open();
+  await page.getByTitle("Распознать и перевести").click();
+  await page.waitForFunction(() => window.ocr);
+  await another("b");
+  await shows(2);
+  await page.evaluate(() => window.ocr.resolve({ text: "Предыдущий кадр" }));
+  await settle();
+  if (await page.evaluate(() => window.calls.includes("translate"))) failures.push("old OCR requested translation after switch");
+  assert.deepEqual(failures, []);
+  assert.ok(await copy.isEnabled());
+  await copy.click();
+  await page.waitForFunction(() => window.saved.length);
+  assert.deepEqual(await sizes(), [[240, 180]]);
+  console.log("Editor: late load, save and OCR cannot replace, close or translate the new shot");
 }
 
 async function check(browser) {
@@ -436,7 +485,9 @@ async function check(browser) {
             image.width = args.id === "b" ? 240 : 320;
             image.height = 180;
             image.getContext("2d").fillRect(0, 0, image.width, image.height);
-            return (await new Promise((done) => image.toBlob(done, "image/png"))).arrayBuffer();
+            const bytes = await (await new Promise((done) => image.toBlob(done, "image/png"))).arrayBuffer();
+            if (args.id === "slow") await new Promise((done) => { window.pendingLoad = done; });
+            return bytes;
           }
           case "editor_show":
           case "plugin:window|close":

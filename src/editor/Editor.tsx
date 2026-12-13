@@ -55,6 +55,11 @@ interface Grab {
 }
 
 export function Editor({ initialId }: { initialId: string }) {
+  // The same native editor can be retargeted, even to the same ID.
+  // Each render's callbacks belong only to its own loaded document.
+  const latest = useRef(0);
+  const [documentKey, setDocumentKey] = useState(0);
+  const isCurrent = () => documentKey === latest.current;
   const [id, setId] = useState(initialId);
   const [img, setImg] = useState<ImageBitmap | null>(null);
   // History as snapshots: every change (a new mark, a moved picture, a
@@ -109,7 +114,7 @@ export function Editor({ initialId }: { initialId: string }) {
   );
   const segment = useMemo(() => shapes.slice(rot + 1), [shapes, rot]);
 
-  const failure = (error: unknown) => setStatus({ message: errorText(error), error: true });
+  const failure = useCallback((error: unknown) => setStatus({ message: errorText(error), error: true }), []);
   const flash = (message: string) => {
     const notice = { message, error: false };
     setStatus(notice);
@@ -118,14 +123,26 @@ export function Editor({ initialId }: { initialId: string }) {
 
   // ---- loading -----------------------------------------------------------
   const load = useCallback(async (shotId: string) => {
+    const request = ++latest.current;
+    window.clearTimeout(trTimer.current);
+    trSeq.current++;
+    setBusy(true);
+    setPicker(null);
+    setPanel(false);
+    setOcr({ state: "idle" });
+    setTr({ state: "idle" });
+    draft.current = null;
+    grab.current = null;
+    pan.current = null;
     try {
       const bytes = await api.shelfImage(shotId);
+      if (request !== latest.current) return;
       const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
-      // A 4K screenshot is ~33 MB of pixels: free the previous one right away.
-      setImg((old) => {
-        old?.close();
-        return bitmap;
-      });
+      if (request !== latest.current) {
+        bitmap.close();
+        return;
+      }
+      setImg(bitmap);
       setShapes([]);
       setPast([]);
       setFuture([]);
@@ -133,20 +150,26 @@ export function Editor({ initialId }: { initialId: string }) {
       setText(null);
       setId(shotId);
       setStatus(null);
-      setPanel(false);
-      setOcr({ state: "idle" });
-      setTr({ state: "idle" });
       setOcrText("");
       setZoom(1);
     } catch (e) {
+      if (request !== latest.current) return;
       failure(e);
     }
-    // The picture is drawn on the next frame: once it is presented, the
-    // window comes forward (a new one leaves its cloak only now — no white
-    // flash of an empty page).
+    setDocumentKey(request);
+    writing.current = false;
+    setBusy(false);
+    // Reveal only the latest frame, never a late response from a prior shot.
     await framesPresented(400, 3);
-    void api.editorShow().catch(() => {});
-  }, []);
+    if (request === latest.current) void api.editorShow().catch(() => {});
+  }, [failure]);
+
+  // A 4K frame is ~33 MB. Release it when React replaces it, not while
+  // the previous canvas is still drawing it.
+  useLayoutEffect(() => () => {
+    cancelAnimationFrame(frame.current);
+    img?.close();
+  }, [img]);
 
   useEffect(() => {
     void api.snapshot().then((snap) => setProvider(snap.settings.provider)).catch(() => {});
@@ -157,7 +180,12 @@ export function Editor({ initialId }: { initialId: string }) {
     // Another screenshot clicked while the editor is open: just switch.
     // Closing never asks either: unsaved marks are dropped (Ctrl+S saves).
     const unlisten = on<string>("editor-open", (next) => void load(next));
-    return () => void unlisten.then((off) => off());
+    return () => {
+      latest.current++;
+      trSeq.current++;
+      window.clearTimeout(trTimer.current);
+      void unlisten.then((off) => off());
+    };
   }, [initialId, load]);
 
   // ---- history -----------------------------------------------------------
@@ -207,7 +235,7 @@ export function Editor({ initialId }: { initialId: string }) {
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0 || !base) return;
+    if (!isCurrent() || e.button !== 0 || !base) return;
     setPicker(null);
     if (text) {
       commitText();
@@ -238,6 +266,7 @@ export function Editor({ initialId }: { initialId: string }) {
   };
 
   const startGrab = (e: React.PointerEvent, index: number, mode: Grab["mode"]) => {
+    if (!isCurrent()) return;
     const s = shapes[index];
     if (s.t !== "image") return;
     e.stopPropagation();
@@ -295,6 +324,10 @@ export function Editor({ initialId }: { initialId: string }) {
   // ---- pictures on top -----------------------------------------------------
   /** Puts a picture in the middle of the visible area, at most half its size. */
   const placeImage = (bitmap: ImageBitmap) => {
+    if (!isCurrent()) {
+      bitmap.close();
+      return;
+    }
     const c = crop.current;
     const k = Math.min(1, (c.w * 0.5) / bitmap.width, (c.h * 0.5) / bitmap.height);
     const w = bitmap.width * k;
@@ -306,15 +339,18 @@ export function Editor({ initialId }: { initialId: string }) {
   };
 
   const pasteFromClipboard = async () => {
+    if (!isCurrent()) return;
+    setPicker(null);
     try {
       const raw = new Uint8Array(await invoke<ArrayBuffer>("clipboard_image"));
+      if (!isCurrent()) return;
       const view = new DataView(raw.buffer);
       const w = view.getUint32(0, true);
       const h = view.getUint32(4, true);
       const pixels = new ImageData(new Uint8ClampedArray(raw.buffer, 8, w * h * 4), w, h);
       placeImage(await createImageBitmap(pixels));
     } catch (e) {
-      failure(e);
+      if (isCurrent()) failure(e);
     }
   };
 
@@ -325,9 +361,9 @@ export function Editor({ initialId }: { initialId: string }) {
     }
     try {
       const snap = await api.snapshot();
-      setPicker(snap.shelf.filter((s) => s.id !== id));
+      if (isCurrent()) setPicker(snap.shelf.filter((s) => s.id !== id));
     } catch (e) {
-      failure(e);
+      if (isCurrent()) failure(e);
     }
   };
 
@@ -335,9 +371,9 @@ export function Editor({ initialId }: { initialId: string }) {
     setPicker(null);
     try {
       const bytes = await api.shelfImage(item.id);
-      placeImage(await createImageBitmap(new Blob([bytes], { type: "image/png" })));
+      if (isCurrent()) placeImage(await createImageBitmap(new Blob([bytes], { type: "image/png" })));
     } catch (e) {
-      failure(e);
+      if (isCurrent()) failure(e);
     }
   };
 
@@ -381,19 +417,23 @@ export function Editor({ initialId }: { initialId: string }) {
   const output = async (action: "save" | "copy") => {
     // A live crop is not yet in the export list. Keyboard shortcuts also
     // bypass the disabled buttons and must obey the same pending write.
-    if (!img || draft.current || grab.current || writing.current) return;
+    if (!isCurrent() || !img || draft.current || grab.current || writing.current) return;
     writing.current = true;
     setBusy(true);
     try {
       const png = await exportPng();
+      if (!isCurrent()) return;
       await invoke("editor_result", png, { headers: { "x-notch-action": action, "x-notch-source": id } });
+      if (!isCurrent()) return;
       if (action === "save") await getCurrentWindow().close();
       else flash("Скопировано в буфер");
     } catch (e) {
-      failure(e);
+      if (isCurrent()) failure(e);
     } finally {
-      writing.current = false;
-      setBusy(false);
+      if (isCurrent()) {
+        writing.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -404,6 +444,7 @@ export function Editor({ initialId }: { initialId: string }) {
   };
 
   const runTranslate = async (source: string) => {
+    if (!isCurrent()) return;
     window.clearTimeout(trTimer.current);
     if (!source.trim()) {
       setTr({ state: "idle" });
@@ -421,16 +462,20 @@ export function Editor({ initialId }: { initialId: string }) {
 
   /** Reads the text in the current crop (whole picture without a crop). */
   const recognize = async (): Promise<string | null> => {
+    if (!isCurrent()) return null;
     setPanel(true);
     setOcr({ state: "busy" });
     try {
-      const { text: found } = await api.ocrPng(await exportPng(true));
+      const png = await exportPng(true);
+      if (!isCurrent()) return null;
+      const { text: found } = await api.ocrPng(png);
+      if (!isCurrent()) return null;
       ocrCrop.current = cropKey();
       setOcrText(found);
       setOcr({ state: "done", value: null });
       return found;
     } catch (e) {
-      setOcr({ state: "error", message: errorText(e) });
+      if (isCurrent()) setOcr({ state: "error", message: errorText(e) });
       return null;
     }
   };
@@ -463,9 +508,9 @@ export function Editor({ initialId }: { initialId: string }) {
   const copyText = async (value: string) => {
     try {
       await api.copyText(value);
-      flash("Текст скопирован");
+      if (isCurrent()) flash("Текст скопирован");
     } catch (e) {
-      failure(e);
+      if (isCurrent()) failure(e);
     }
   };
 
@@ -680,7 +725,7 @@ export function Editor({ initialId }: { initialId: string }) {
             </button>
             {picker && (
               <div className="ed-picker">
-                <button className="btn" onClick={() => void pasteFromClipboard().then(() => setPicker(null))}>
+                <button className="btn" onClick={() => void pasteFromClipboard()}>
                   Из буфера обмена (Ctrl+V)
                 </button>
                 {picker.length === 0 ? (
@@ -711,13 +756,13 @@ export function Editor({ initialId }: { initialId: string }) {
         <div className="ed-group">
           <button
             className={`btn${panel ? " on" : ""}`}
-            disabled={!img || ocr.state === "busy"}
+            disabled={!isCurrent() || !img || ocr.state === "busy"}
             onClick={showText}
             title="Распознать текст в рамке обрезки или на всей картинке (офлайн)"
           >
             Текст
           </button>
-          <button className="btn" disabled={!img || ocr.state === "busy"} onClick={() => void translateImage()} title="Распознать и перевести">
+          <button className="btn" disabled={!isCurrent() || !img || ocr.state === "busy"} onClick={() => void translateImage()} title="Распознать и перевести">
             Перевести
           </button>
         </div>
