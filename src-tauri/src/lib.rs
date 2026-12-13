@@ -20,7 +20,7 @@ use notch_core::text_history::{TextEntry, TextHistory};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
@@ -565,24 +565,34 @@ fn files_reveal(id: u64, app: AppHandle, state: State<'_, Shared>) -> Result<(),
 /// Registration is provisional until the settings file is committed. The
 /// hotkey dispatcher still uses the old settings on either kind of failure.
 fn save_with_hotkeys(
-    old: &Settings,
-    new: &Settings,
+    current: &Mutex<Settings>,
+    mut new: Settings,
     path: &std::path::Path,
     mut register: impl FnMut(&Settings) -> Vec<String>,
-) -> Result<(), String> {
-    if hotkeys(new) == hotkeys(old) {
-        return new.save(path);
-    }
-    let errors = register(new);
-    let result = if errors.is_empty() { new.save(path) } else { Err(errors.join("; ")) };
-    result.map_err(|reason| {
-        let restore = register(old);
-        if restore.is_empty() {
-            reason
-        } else {
-            format!("{reason}. Не все прежние сочетания восстановлены: {}", restore.join("; "))
+) -> Result<Settings, String> {
+    let old = lock(current).clone();
+    let changed = hotkeys(&new) != hotkeys(&old);
+    // Never hold the settings lock across a platform registration call.
+    let errors = if changed { register(&new) } else { Vec::new() };
+    let result = if errors.is_empty() {
+        // updates::check owns this timestamp and writes the same JSON file.
+        // Merge under its lock, not when the user first opened the form.
+        let mut live = lock(current);
+        new.last_update_check = live.last_update_check;
+        new.save(path).map(|()| *live = new.clone())
+    } else {
+        Err(errors.join("; "))
+    };
+    if let Err(reason) = result {
+        if changed {
+            let restore = register(&old);
+            if !restore.is_empty() {
+                return Err(format!("{reason}. Не все прежние сочетания восстановлены: {}", restore.join("; ")));
+            }
         }
-    })
+        return Err(reason);
+    }
+    Ok(new)
 }
 
 #[cfg(test)]
@@ -593,7 +603,7 @@ fn failed_settings_write_restores_the_previous_shortcuts() {
     // An executable is never a directory. No live settings file is touched.
     let path = std::env::current_exe().unwrap().join(SETTINGS_FILE);
     let mut attempts = Vec::new();
-    let result = save_with_hotkeys(&old, &new, &path, |s| {
+    let result = save_with_hotkeys(&Mutex::new(old), new, &path, |s| {
         attempts.push(s.capture_printscreen);
         Vec::new()
     });
@@ -601,14 +611,33 @@ fn failed_settings_write_restores_the_previous_shortcuts() {
     assert_eq!(attempts, [true, false]);
 }
 
+#[cfg(test)]
+#[test]
+fn editing_settings_keeps_an_update_check_that_finished_during_registration() {
+    let dir = std::env::temp_dir().join(format!("notch-check-{}-{}", std::process::id(), state::now_ms()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(SETTINGS_FILE);
+    let current = Mutex::new(Settings::default());
+    let draft = Settings { capture_printscreen: false, ..Settings::default() };
+    let saved = save_with_hotkeys(&current, draft, &path, |_| {
+        lock(&current).last_update_check = 1234;
+        Vec::new()
+    }).unwrap();
+    assert!(!saved.capture_printscreen);
+    assert_eq!(saved.last_update_check, 1234);
+    assert_eq!(*lock(&current), saved);
+    assert_eq!(Settings::load(&path), saved);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 #[tauri::command]
 fn save_settings(new: Settings, app: AppHandle, state: State<'_, Shared>) -> Result<Settings, String> {
     let new = new.checked_for_save()?;
-    let old = lock(&state.settings).clone();
     // Only publish the final outcome, including a rollback. Saving unrelated
     // settings never re-registers shortcuts and must not erase a warning.
     let mut effective = None;
-    let saved = save_with_hotkeys(&old, &new, &state.data_dir.join(SETTINGS_FILE), |s| {
+    let saved = save_with_hotkeys(&state.settings, new, &state.data_dir.join(SETTINGS_FILE), |s| {
         let errors = register_hotkeys(&app, s);
         effective = Some(errors.clone());
         errors
@@ -616,10 +645,9 @@ fn save_settings(new: Settings, app: AppHandle, state: State<'_, Shared>) -> Res
     if let Some(errors) = effective {
         report_hotkeys(&app, &state, &errors);
     }
-    saved?;
+    let new = saved?;
     lock(&state.texts).set_limit(new.text_limit);
     lock(&state.shelf).set_limit(new.shelf_limit);
-    *lock(&state.settings) = new.clone();
     state.persist_texts();
     state::emit_texts(&app);
     state::emit_shelf(&app);
