@@ -226,6 +226,36 @@ async function checkTranslation(page) {
   console.log("Translation: clipboard errors stay visible, retain the result and clear on successful retry");
 }
 
+async function checkShelf(page) {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await page.goto("https://notch.test/index.html");
+  await page.getByRole("button", { name: "Полка", exact: true }).waitFor();
+  const supply = (ids) => page.evaluate((ids) => {
+    const thumb = document.createElement("canvas").toDataURL();
+    window.testEvent("shelf", ids.map(([id, group]) => ({
+      id, group, width: 320, height: 180, created_at: Date.now(), thumb, path: id + ".png", thumb_path: id + ".thumb.png",
+    })));
+  }, ids);
+  await supply([["a"], ["b"]]);
+  const tile = page.locator(".tile[data-drop=a]");
+  await tile.hover();
+  await page.evaluate(() => { window.retried = []; window.longCopyError = true; });
+  await tile.getByTitle("Копировать").click();
+  const toast = page.locator(".toast");
+  await toast.waitFor();
+  const alert = await toast.evaluate((el) => ({
+    role: el.getAttribute("role"), overflow: el.scrollWidth - el.clientWidth,
+    covers: el.clientHeight > el.parentElement.clientHeight / 2,
+    scroll: getComputedStyle(el).overflowY,
+  }));
+  assert.deepEqual(alert, { role: "alert", overflow: 0, covers: false, scroll: "auto" });
+  await page.evaluate(() => { window.longCopyError = false; });
+  await tile.getByTitle("Копировать").click();
+  await tile.locator(".pop").waitFor();
+  assert.equal(await toast.count(), 0);
+  console.log("Shelf: long errors stay in the window; successful retry clears the warning");
+}
+
 async function checkEditor(page) {
   const open = async () => {
     await page.goto("https://notch.test/index.html?editor=a");
@@ -649,6 +679,7 @@ async function check(browser) {
             }
             return;
           case "shelf_copy":
+            if (window.longCopyError) throw "Не удалось прочитать файл: " + "путь".repeat(170);
             window.retried.push(args.id);
             if (window.failCopy) throw "Буфер занят";
             return;
@@ -704,6 +735,7 @@ async function check(browser) {
   await checkSettings(page);
   await checkHistory(page);
   await checkTranslation(page);
+  await checkShelf(page);
   await checkEditor(page);
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("https://notch.test/index.html?capture=1");

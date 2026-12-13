@@ -28,7 +28,7 @@ interface Drag {
 
 interface Props {
   items: ShelfItem[];
-  onError: (message: string) => void;
+  onError: (message: string) => () => void;
   /** A short message that something was done. */
   onNotice: (message: string) => void;
 }
@@ -72,6 +72,7 @@ export function Shelf({ items, onError, onNotice }: Props) {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const copyWarning = useRef<{ id: string; dismiss: () => void } | null>(null);
   // The screenshot being sent to a Papka project.
   const [sending, setSending] = useState<ShelfItem | null>(null);
   const press = useRef<{ tile: Tile; x: number; y: number; pointer: number } | null>(null);
@@ -154,10 +155,14 @@ export function Shelf({ items, onError, onNotice }: Props) {
   const copy = async (item: ShelfItem) => {
     try {
       await api.shelfCopy(item.id);
+      if (copyWarning.current?.id === item.id) {
+        copyWarning.current.dismiss();
+        copyWarning.current = null;
+      }
       setCopied(item.id);
       window.setTimeout(() => setCopied((c) => (c === item.id ? null : c)), 1200);
     } catch (e) {
-      onError(errorText(e));
+      copyWarning.current = { id: item.id, dismiss: onError(errorText(e)) };
     }
   };
 

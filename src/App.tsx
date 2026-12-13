@@ -154,9 +154,12 @@ export default function App() {
   }, []);
 
   const showToast = (text: string, ok: boolean) => {
-    setToast({ text, ok });
+    const notice = { text, ok };
+    const dismiss = () => setToast((current) => current === notice ? null : current);
+    setToast(notice);
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 3500);
+    toastTimer.current = window.setTimeout(dismiss, 3500);
+    return dismiss;
   };
   const showError = (message: string) => showToast(message, false);
   /** Something done, not wrong: «Отправлено в …». */
@@ -293,7 +296,7 @@ export default function App() {
                   )}
                   </motion.div>
                 </main>
-                {toast && <div className={`toast${toast.ok ? " ok" : ""}`}>{toast.text}</div>}
+                {toast && <div className={`toast${toast.ok ? " ok" : ""}`} role={toast.ok ? "status" : "alert"} title={toast.text}>{toast.text}</div>}
               </motion.div>
             )}
             {mode === "compact" && (

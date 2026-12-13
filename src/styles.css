@@ -765,6 +765,10 @@ textarea {
   background: #2a1517;
   color: #ffb0b0;
   font-size: 12px;
+  max-height: 40%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
 }
 
 .toast.ok {
