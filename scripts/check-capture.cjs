@@ -5,6 +5,35 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { chromium } = require("playwright");
 
+async function checkSettings(page) {
+  await page.setViewportSize({ width: 540, height: 280 });
+  await page.goto("https://notch.test/index.html");
+  await page.getByTitle("Настройки", { exact: true }).click();
+  const capture = page.getByRole("checkbox", { name: /PrintScreen/ });
+  const save = page.getByRole("button", { name: "Сохранить", exact: true });
+  await capture.check();
+  assert.equal(await save.isEnabled(), true);
+  const button = await save.boundingBox();
+  assert.ok(button.y >= 0 && button.y + button.height <= 252, "Save not reachable after changing PrintScreen: " + JSON.stringify(button));
+  await save.dblclick();
+  await page.waitForFunction(() => window.saving);
+  assert.equal(await capture.isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.calls.filter((cmd) => cmd === "save_settings").length), 1);
+  await page.evaluate(() => window.saving.reject("Сочетание PrintScreen занято другой программой. " + "длинная-деталь-".repeat(8)));
+  const problem = page.getByRole("alert");
+  await problem.waitFor();
+  assert.equal(await capture.isChecked(), true);
+  assert.equal(await save.isEnabled(), true);
+  const box = await problem.boundingBox();
+  assert.ok(box.y >= 0 && box.y + box.height <= 252 && box.x >= 10 && box.x + box.width <= 530);
+  await save.click();
+  await page.evaluate(() => window.saving.resolve(window.saving.settings));
+  await page.getByText("Сохранено", { exact: true }).waitFor();
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await capture.isEnabled(), true);
+  console.log("Settings: Save stays visible; one request per click; error retains draft, retry succeeds");
+}
+
 async function check(browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.setDefaultTimeout(5000);
@@ -39,6 +68,22 @@ async function check(browser) {
             return;
           case "get_settings":
             return { animations: true };
+          case "snapshot":
+            return {
+              mode: "open", texts: [], shelf: [], files: [], autostart: false, dataDir: "test",
+              settings: {
+                provider: "google", animations: true, capturePrintscreen: false, captureImages: true,
+                hotkey: "Ctrl+Alt+T", historyHotkey: "Ctrl+Alt+B", shelfLimit: 30, textLimit: 30,
+                idleThin: true, idleSeconds: 4, hideInFullscreen: true, filesShelf: true,
+              },
+            };
+          case "update_info":
+            return { version: "0.1.41", status: { state: "idle" }, hasPrevious: false };
+          case "begin_input":
+          case "set_island_size":
+            return;
+          case "save_settings":
+            return new Promise((resolve, reject) => { window.saving = { resolve, reject, settings: args.new }; });
           case "capture_image": {
             const raw = new ArrayBuffer(8 + innerWidth * innerHeight * 4);
             new Uint32Array(raw, 0, 2).set([innerWidth, innerHeight]);
@@ -107,6 +152,8 @@ async function check(browser) {
     await page.locator(".cap-bar").waitFor();
   };
 
+  await checkSettings(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("https://notch.test/index.html?capture=1");
   await waitFor("capture_show");
   for (const outcome of ["resolve", "reject"]) {

@@ -19,6 +19,7 @@ const PROVIDERS: { id: Provider; name: string }[] = [
 
 export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutostart }: Props) {
   const [draft, setDraft] = useState(settings);
+  const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => setDraft(settings), [settings]);
@@ -29,12 +30,17 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
   };
 
   const save = async () => {
+    if (saving) return;
+    setSaving(true);
+    setStatus(null);
     try {
       const saved = await api.saveSettings(draft);
       onSaved(saved);
       setStatus({ ok: true, text: "Сохранено" });
     } catch (e) {
       setStatus({ ok: false, text: errorText(e) });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -48,8 +54,8 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
 
   const changed = JSON.stringify(draft) !== JSON.stringify(settings);
 
-  return (
-    <div className="settings">
+  const fields = (
+    <fieldset className="settings" disabled={saving}>
       <Updates onError={(m) => setStatus({ ok: false, text: m })} />
 
       <section>
@@ -165,12 +171,21 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
           <span>Проверять обновления раз в день (и «Загрузки» раз в час)</span>
         </label>
       </section>
+    </fieldset>
+  );
 
+  return (
+    <div className="settings-panel" aria-busy={saving}>
+      {fields}
       <div className="settings-foot">
-        <button className="btn primary" disabled={!changed} onClick={() => void save()}>
-          Сохранить
+        <button className="btn primary" disabled={!changed || saving} onClick={() => void save()}>
+          {saving ? "Сохраняю…" : "Сохранить"}
         </button>
-        {status && <span className={status.ok ? "ok" : "error"}>{status.text}</span>}
+        {status && (
+          <span className={status.ok ? "ok" : "error"} role={status.ok ? "status" : "alert"} title={status.text}>
+            {status.text}
+          </span>
+        )}
         <span className="push" />
         <button className="btn" title={dataDir} onClick={() => void api.openDataFolder()}>
           Папка
