@@ -182,6 +182,22 @@ async function checkHistory(page) {
   await search.press("Enter");
   assert.deepEqual(await pasted(), [20, 50, 10, 50, 50]);
   console.log("History: reordering preserves the target; removing it requires a fresh selection");
+
+  await page.evaluate(() => { window.refuseHistory = true; });
+  const row = page.locator(".clip").filter({ hasText: "Текст 60" });
+  const alert = page.getByRole("alert");
+  for (const [button, action] of [
+    [row.getByTitle(/^Закрепить/), "pin_entry"],
+    [row.getByTitle("Удалить из истории"), "remove_entry"],
+    [page.getByRole("button", { name: "Очистить", exact: true }), "clear_entries"],
+  ]) {
+    await row.hover();
+    await button.click();
+    await page.waitForFunction((action) => document.querySelector(".toast")?.textContent?.endsWith(action), action);
+    assert.match(await alert.textContent(), /Не удалось обновить историю/);
+  }
+  assert.deepEqual(await pasted(), [20, 50, 10, 50, 50]);
+  console.log("History: pin, delete and clear failures reach the user without a paste");
 }
 
 async function checkTranslation(page) {
@@ -856,6 +872,11 @@ async function check(browser) {
           case "copy_text":
             if (window.refuseClipboard) throw "Буфер занят";
             (window.transfers ??= []).push([cmd, args.text]);
+            return;
+          case "pin_entry":
+          case "remove_entry":
+          case "clear_entries":
+            if (window.refuseHistory) throw "Не удалось обновить историю: " + cmd;
             return;
           case "paste_entry":
             window.pasted.push(args.id);

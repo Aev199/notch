@@ -145,7 +145,7 @@ export function Clipboard({ entries, focusSeq, onError, onNotice }: Props) {
                 title={entry.pinned ? "Открепить" : "Закрепить: не удаляется и хранится между запусками"}
                 onClick={(e) => {
                   e.stopPropagation();
-                  void api.pinEntry(entry.id, !entry.pinned);
+                  void api.pinEntry(entry.id, !entry.pinned).catch((err) => onError(errorText(err)));
                 }}
               >
                 <PinIcon width={13} height={13} />
@@ -155,7 +155,7 @@ export function Clipboard({ entries, focusSeq, onError, onNotice }: Props) {
                 title="Удалить из истории"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void api.removeEntry(entry.id);
+                  void api.removeEntry(entry.id).catch((err) => onError(errorText(err)));
                 }}
               >
                 <CloseIcon width={13} height={13} />

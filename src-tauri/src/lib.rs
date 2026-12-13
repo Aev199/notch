@@ -150,25 +150,29 @@ fn copy_text(text: String, app: AppHandle, state: State<'_, Shared>) -> Result<(
     put_text(&text, &app, &state).map(|_| ())
 }
 
+fn sync_history_change(app: &AppHandle, state: &Shared) -> Result<(), String> {
+    // The change is already visible in memory, even when storage is blocked.
+    let result = state.try_persist_texts();
+    state::emit_texts(app);
+    result.map_err(|e| format!("{e} После перезапуска список может отличаться."))
+}
+
 #[tauri::command]
-fn pin_entry(id: u64, pinned: bool, app: AppHandle, state: State<'_, Shared>) {
+fn pin_entry(id: u64, pinned: bool, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
     lock(&state.texts).set_pinned(id, pinned);
-    state.persist_texts();
-    state::emit_texts(&app);
+    sync_history_change(&app, &state)
 }
 
 #[tauri::command]
-fn remove_entry(id: u64, app: AppHandle, state: State<'_, Shared>) {
+fn remove_entry(id: u64, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
     lock(&state.texts).remove(id);
-    state.persist_texts();
-    state::emit_texts(&app);
+    sync_history_change(&app, &state)
 }
 
 #[tauri::command]
-fn clear_entries(app: AppHandle, state: State<'_, Shared>) {
+fn clear_entries(app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
     lock(&state.texts).clear();
-    state.persist_texts();
-    state::emit_texts(&app);
+    sync_history_change(&app, &state)
 }
 
 #[tauri::command]

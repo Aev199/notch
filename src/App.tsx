@@ -256,7 +256,7 @@ export default function App() {
                     </button>
                   )}
                   {tab === "clipboard" && texts.length > 0 && (
-                    <button className="btn" onClick={() => void api.clearEntries()}>
+                    <button className="btn" onClick={() => void api.clearEntries().catch((e) => showError(errorText(e)))}>
                       Очистить
                     </button>
                   )}
