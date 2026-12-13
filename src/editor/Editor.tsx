@@ -894,8 +894,12 @@ export function Editor({ initialId }: { initialId: string }) {
               <div className="ed-panel-head">
                 <span>Текст на картинке</span>
                 {ocr.state === "busy" && <span className="spinner" />}
-                {ocr.state === "stale" && (
-                  <button className="btn" onClick={() => void recognize()} title="Рамка или поворот изменились">
+                {(ocr.state === "stale" || ocr.state === "error") && (
+                  <button
+                    className="btn"
+                    onClick={() => void recognize()}
+                    title={ocr.state === "error" ? "Повторить распознавание" : "Рамка или поворот изменились"}
+                  >
                     Распознать заново
                   </button>
                 )}
@@ -905,7 +909,7 @@ export function Editor({ initialId }: { initialId: string }) {
                 </button>
               </div>
               {ocr.state === "error" ? (
-                <p className="error">{ocr.message}</p>
+                <p className="error" role="alert">{ocr.message}</p>
               ) : (
                 <textarea
                   className="ed-ocr"

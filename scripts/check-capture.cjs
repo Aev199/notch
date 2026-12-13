@@ -452,6 +452,17 @@ async function checkEditor(page) {
     if (await panelText.isEnabled() || await panelTranslate.isEnabled() || await translation.count()) staleOcr.push(stage);
   };
   await checkBlocked("previous text actionable after failed OCR");
+  assert.equal(await page.getByRole("alert").count(), 1);
+  assert.equal(await again.count(), 1, "The only recovery path hides and reopens the OCR panel");
+  await again.click();
+  await page.waitForFunction(() => window.calls.filter((c) => c === "ocr_png").length === 3);
+  await page.evaluate(() => window.ocr.resolve({ text: "Повтор" }));
+  await page.waitForFunction(() => document.querySelector(".ed-ocr")?.value === "Повтор");
+  assert.equal(await page.getByRole("alert").count(), 0);
+  assert.equal(await again.count(), 0);
+  assert.equal(await panelText.isEnabled(), true);
+  assert.equal(await page.evaluate(() => window.calls.filter((c) => c === "translate").length), 1);
+  console.log("Editor OCR: visible one-click retry after a read error, no extra translation");
   await open();
   await page.getByTitle("Распознать и перевести").click();
   await page.waitForFunction(() => window.ocr);
