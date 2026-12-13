@@ -34,6 +34,7 @@ const AUTOSTART_NAME: &str = "Notch";
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
     settings: Settings,
+    hotkey_issue: Option<String>,
     texts: Vec<TextEntry>,
     shelf: Vec<ShelfItem>,
     files: Vec<FileEntry>,
@@ -60,6 +61,7 @@ fn autostart_enabled() -> bool {
 fn snapshot(state: State<'_, Shared>) -> Snapshot {
     Snapshot {
         settings: lock(&state.settings).clone(),
+        hotkey_issue: lock(&state.hotkey_issue).clone(),
         texts: lock(&state.texts).entries().to_vec(),
         shelf: lock(&state.shelf).items().to_vec(),
         files: lock(&state.files).entries().to_vec(),
@@ -455,6 +457,14 @@ fn hotkeys(settings: &Settings) -> Vec<(HotkeyAction, String)> {
     list
 }
 
+/// Keep the result available for the first snapshot even if the page has
+/// not subscribed yet. This never changes the user's configured shortcuts.
+fn report_hotkeys(app: &AppHandle, state: &Shared, errors: &[String]) {
+    let issue = (!errors.is_empty()).then(|| errors.join("; "));
+    *lock(&state.hotkey_issue) = issue.clone();
+    let _ = app.emit("hotkey-status", issue);
+}
+
 /// Registers every hotkey of `settings` in place of the current ones.
 /// Returns what could not be registered, one message per hotkey; the others
 /// are registered all the same.
@@ -477,7 +487,7 @@ fn register_hotkeys(app: &AppHandle, settings: &Settings) -> Vec<String> {
         }
         match gs.register(shortcut) {
             Ok(()) => taken.push(shortcut),
-            Err(e) => errors.push(format!("сочетание «{keys}» занято другой программой: {e}")),
+            Err(e) => errors.push(format!("сочетание «{keys}» недоступно, возможно, уже занято: {e}")),
         }
     }
     errors
@@ -595,7 +605,18 @@ fn failed_settings_write_restores_the_previous_shortcuts() {
 fn save_settings(new: Settings, app: AppHandle, state: State<'_, Shared>) -> Result<Settings, String> {
     let new = new.checked_for_save()?;
     let old = lock(&state.settings).clone();
-    save_with_hotkeys(&old, &new, &state.data_dir.join(SETTINGS_FILE), |s| register_hotkeys(&app, s))?;
+    // Only publish the final outcome, including a rollback. Saving unrelated
+    // settings never re-registers shortcuts and must not erase a warning.
+    let mut effective = None;
+    let saved = save_with_hotkeys(&old, &new, &state.data_dir.join(SETTINGS_FILE), |s| {
+        let errors = register_hotkeys(&app, s);
+        effective = Some(errors.clone());
+        errors
+    });
+    if let Some(errors) = effective {
+        report_hotkeys(&app, &state, &errors);
+    }
+    saved?;
     lock(&state.texts).set_limit(new.text_limit);
     lock(&state.shelf).set_limit(new.shelf_limit);
     *lock(&state.settings) = new.clone();
@@ -792,7 +813,9 @@ pub fn run() {
             win::apply_styles(shared.hwnd(), true);
 
             let settings = lock(&shared.settings).clone();
-            for e in register_hotkeys(&handle, &settings) {
+            let errors = register_hotkeys(&handle, &settings);
+            report_hotkeys(&handle, &shared, &errors);
+            for e in errors {
                 eprintln!("hotkey: {e}");
             }
             if let Err(e) = build_tray(&handle) {

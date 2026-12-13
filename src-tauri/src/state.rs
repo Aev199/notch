@@ -32,6 +32,8 @@ pub type Shared = Arc<App>;
 pub struct App {
     pub data_dir: PathBuf,
     pub settings: Mutex<Settings>,
+    /// The last effective registration result, not a saved preference.
+    pub hotkey_issue: Mutex<Option<String>>,
     pub texts: Mutex<TextHistory>,
     pub shelf: Mutex<Shelf>,
     /// Files dropped on the notch (paths only).
@@ -83,6 +85,7 @@ impl App {
             capture: Mutex::new(None),
             capture_source: Mutex::new(Default::default()),
             settings: Mutex::new(settings),
+            hotkey_issue: Mutex::new(None),
             texts: Mutex::new(texts),
             shelf: Mutex::new(shelf),
             hover: Mutex::new(HoverMachine::new(Timing::default())),

@@ -4,6 +4,7 @@ import { Updates } from "./Updates";
 
 interface Props {
   settings: Settings;
+  hotkeyIssue: string | null;
   autostart: boolean;
   dataDir: string;
   onSaved: (s: Settings) => void;
@@ -29,7 +30,7 @@ function validLimit(key: Limit, value: number) {
   return Number.isInteger(value) && value >= min && value <= max;
 }
 
-export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutostart }: Props) {
+export function SettingsPanel({ settings, hotkeyIssue, autostart, dataDir, onSaved, onAutostart }: Props) {
   const [draft, setDraft] = useState(settings);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -48,9 +49,12 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
     : draft;
   const invalid = (Object.keys(LIMITS) as Limit[]).find((key) => !validLimit(key, values[key]));
   const issue = invalid && LIMITS[invalid];
-  const feedback = issue
-    ? { ok: false, text: `${issue.label}: целое число от ${issue.min} до ${issue.max}` }
-    : status;
+  let feedback = status;
+  if (issue) {
+    feedback = { ok: false, text: `${issue.label}: целое число от ${issue.min} до ${issue.max}` };
+  } else if (hotkeyIssue && !saving && (!status || status.ok)) {
+    feedback = { ok: false, text: `${status?.ok ? "Сохранено. " : ""}Неактивно: ${hotkeyIssue}` };
+  }
   const changed = JSON.stringify(values) !== JSON.stringify(settings);
 
   const save = async () => {
@@ -147,7 +151,7 @@ export function SettingsPanel({ settings, autostart, dataDir, onSaved, onAutosta
         <h3>Буфер и полка</h3>
         <label className="check">
           <input type="checkbox" checked={draft.capturePrintscreen} onChange={(e) => set("capturePrintscreen", e.target.checked)} />
-          <span>PrintScreen открывает снимок экрана Notch: область, пометки, текст</span>
+          <span>Открывать снимок экрана Notch по PrintScreen</span>
         </label>
         <p className="hint">Выключите, если пользуетесь другой программой для скриншотов.</p>
         <label className="check">

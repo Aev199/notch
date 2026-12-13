@@ -63,6 +63,7 @@ export default function App() {
   const [clipFocus, setClipFocus] = useState(0);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [hotkeyIssue, setHotkeyIssue] = useState<string | null>();
   const [autostart, setAutostart] = useState(false);
   const [incoming, setIncoming] = useState<Incoming | null>(null);
   const [flash, setFlash] = useState<"shelf" | "clipboard" | null>(null);
@@ -98,6 +99,8 @@ export default function App() {
     void api.updateInfo().then((i) => setUpdate(i.status)).catch(() => {});
     void api.snapshot().then((s) => {
       setSnapshot(s);
+      // A live registration result takes precedence over a late snapshot.
+      setHotkeyIssue((current) => current === undefined ? s.hotkeyIssue : current);
       setSettings(s.settings);
       setTexts(s.texts);
       setShelf(s.shelf);
@@ -133,6 +136,7 @@ export default function App() {
         flashTimer.current = window.setTimeout(() => setFlash(null), 1400);
       }),
       on<UpdateStatus>("update", setUpdate),
+      on<string | null>("hotkey-status", setHotkeyIssue),
       // After sleep the backend rebuilds the window; nudge the page to repaint too.
       on<null>("repaint", () => {
         const root = document.documentElement;
@@ -168,6 +172,9 @@ export default function App() {
   }, [pulse]);
   const stripPulse = pulsing && mode === "thin";
   const providerName = settings ? PROVIDER_NAMES[settings.provider] : "";
+  const hasUpdate = updatePending(update);
+  const gearTitle = hasUpdate ? "Настройки — есть обновление" : "Настройки";
+  const gearBadge = hotkeyIssue ? " badge-dot hotkey-issue" : hasUpdate ? " badge-dot" : "";
   const counts: Record<string, number> = { shelf: shelf.length, files: files.length, clipboard: texts.length };
   const filesOn = settings?.filesShelf ?? false;
   const tabs = TABS.filter((t) => t.id !== "files" || filesOn);
@@ -250,8 +257,8 @@ export default function App() {
                     </button>
                   )}
                   <button
-                    className={`icon-btn${tab === "settings" ? " active" : ""}${updatePending(update) ? " badge-dot" : ""}`}
-                    title={updatePending(update) ? "Настройки — есть обновление" : "Настройки"}
+                    className={`icon-btn${tab === "settings" ? " active" : ""}${gearBadge}`}
+                    title={hotkeyIssue ? `${gearTitle} — не все горячие клавиши доступны` : gearTitle}
                     onClick={() => setTab(tab === "settings" ? "shelf" : "settings")}
                   >
                     <GearIcon />
@@ -277,6 +284,7 @@ export default function App() {
                   {tab === "settings" && settings && snapshot && (
                     <SettingsPanel
                       settings={settings}
+                      hotkeyIssue={hotkeyIssue ?? null}
                       autostart={autostart}
                       dataDir={snapshot.dataDir}
                       onSaved={setSettings}

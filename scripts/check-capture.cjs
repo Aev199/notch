@@ -63,6 +63,39 @@ async function checkSettings(page) {
   await page.evaluate(() => window.saving.resolve(window.saving.settings));
   await page.getByText("Сохранено", { exact: true }).waitFor();
   console.log("Settings: empty, out-of-range and fractional limits cannot prune the shelf or history");
+
+  // Desired PrintScreen binding on disk, refused by the native registrar.
+  await page.goto("https://notch.test/index.html?conflict=1");
+  const gear = page.getByTitle(/^Настройки/);
+  await gear.waitFor();
+  assert.match(await gear.getAttribute("title"), /клавиш/, "Startup conflict is only logged");
+  assert.ok(await gear.evaluate((el) => el.classList.contains("badge-dot")));
+  await gear.click();
+  assert.ok(await capture.isChecked(), "A conflict must not overwrite the saved preference");
+  assert.match(await problem.textContent(), /PrintScreen/);
+  assert.equal(await saves(), 0);
+  await page.getByRole("spinbutton", { name: "Через, секунд" }).fill("12");
+  await save.click();
+  await page.evaluate(() => window.saving.resolve(window.saving.settings));
+  assert.match(await problem.textContent(), /PrintScreen/, "Unrelated settings must not clear the warning");
+  await gear.click();
+  await gear.click();
+  assert.match(await problem.textContent(), /PrintScreen/);
+  await capture.uncheck();
+  await save.click();
+  await page.evaluate(() => { window.hotkeyStatus(null); window.saving.resolve(window.saving.settings); });
+  await page.getByText("Сохранено", { exact: true }).waitFor();
+  assert.equal(await problem.count(), 0);
+  assert.equal(await gear.getAttribute("title"), "Настройки");
+  assert.equal(await gear.evaluate((el) => el.classList.contains("badge-dot")), false);
+  await page.evaluate(() => window.updateStatus({ state: "ready", version: "test" }));
+  await page.getByTitle("Настройки — есть обновление", { exact: true }).waitFor();
+  await page.evaluate(() => window.hotkeyStatus("Не назначено: PrintScreen"));
+  await page.getByTitle(/есть обновление.*клавиш/).waitFor();
+  await page.evaluate(() => window.hotkeyStatus(null));
+  await page.getByTitle("Настройки — есть обновление", { exact: true }).waitFor();
+  assert.ok(await gear.evaluate((el) => el.classList.contains("badge-dot") && !el.classList.contains("hotkey-issue")));
+  console.log("Shortcuts: startup conflict visible without changing settings; warning tracks registration only");
 }
 
 async function check(browser) {
@@ -79,22 +112,31 @@ async function check(browser) {
     return route.fulfill({ path: path.join(__dirname, "..", "dist", pathname) });
   });
   await page.addInitScript(() => {
-    const listeners = {};
+    const listeners = new Map();
+    let nextId = 0;
+    const emit = (event, payload) => {
+      for (const [id, sub] of listeners) {
+        if (sub.event === event) sub.handler({ event, id, payload });
+      }
+    };
     let frame = 0;
-    window.animationMode = (animations) => listeners.settings({ payload: { animations } });
+    const conflict = new URLSearchParams(location.search).has("conflict");
+    window.hotkeyStatus = (payload) => emit("hotkey-status", payload);
+    window.updateStatus = (payload) => emit("update", payload);
+    window.animationMode = (animations) => emit("settings", { animations });
     window.calls = [];
     window.saved = [];
     window.addEventListener("pointerdown", (e) => { window.pointer = e.pointerId; });
-    window.reopen = () => listeners["capture-open"]({ payload: null });
-    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (event) => delete listeners[event] };
+    window.reopen = () => emit("capture-open", null);
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_, id) => listeners.delete(id) };
     window.__TAURI_INTERNALS__ = {
       transformCallback: (handler) => handler,
       async invoke(cmd, args, options) {
         window.calls.push(cmd);
         switch (cmd) {
           case "plugin:event|listen":
-            listeners[args.event] = args.handler;
-            return 1;
+            listeners.set(++nextId, args);
+            return nextId;
           case "plugin:event|unlisten":
             return;
           case "get_settings":
@@ -102,8 +144,9 @@ async function check(browser) {
           case "snapshot":
             return {
               mode: "open", texts: [], shelf: [], files: [], autostart: false, dataDir: "test",
+              hotkeyIssue: conflict ? "сочетание «PrintScreen» занято другой программой" : null,
               settings: {
-                provider: "google", animations: true, capturePrintscreen: false, captureImages: true,
+                provider: "google", animations: true, capturePrintscreen: conflict, captureImages: true,
                 hotkey: "Ctrl+Alt+T", historyHotkey: "Ctrl+Alt+B", shelfLimit: 30, textLimit: 30,
                 idleThin: true, idleSeconds: 4, hideInFullscreen: true, filesShelf: true,
               },

@@ -808,6 +808,10 @@ textarea {
   background: var(--accent);
 }
 
+.icon-btn.badge-dot.hotkey-issue::after {
+  background: var(--danger);
+}
+
 /* Clipboard row picked with the arrow keys. */
 .clip.selected {
   background: var(--hover);

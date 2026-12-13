@@ -108,6 +108,7 @@ export interface UpdateInfo {
 
 export interface Snapshot {
   settings: Settings;
+  hotkeyIssue: string | null;
   texts: TextEntry[];
   shelf: ShelfItem[];
   files: FileEntry[];
