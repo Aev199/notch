@@ -176,6 +176,34 @@ async function checkTranslation(page) {
   await paste.click();
   assert.deepEqual(await page.evaluate(() => window.transfers), [["copy_text", "Two"], ["paste_text", "Four"]]);
   console.log("Translation: clear and new typing invalidate old replies; dim preview cannot copy or paste");
+
+  const read = async () => {
+    await page.getByTitle("Вставить из буфера").click();
+    await page.waitForFunction(() => window.pendingRead);
+  };
+  const finishRead = (text) => page.evaluate((text) => {
+    window.pendingRead(text);
+    window.pendingRead = null;
+    return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  }, text);
+  await read();
+  await field.fill("Вручную");
+  await finishRead("Запоздалый текст");
+  assert.equal(await field.inputValue(), "Вручную", "Late clipboard text overwrote typing");
+  await page.waitForFunction(() => window.pendingTranslation?.text === "Вручную");
+  await complete("By hand");
+  await read();
+  await page.getByRole("button", { name: "Полка", exact: true }).click();
+  await page.locator(".translate").waitFor({ state: "detached" });
+  await finishRead("Уже закрыто");
+  assert.equal(await page.evaluate(() => window.pendingTranslation.text), "Вручную", "A closed tab translated clipboard text");
+  await page.getByRole("button", { name: "Перевод", exact: true }).click();
+  await read();
+  await finishRead("Пять");
+  await page.waitForFunction(() => window.pendingTranslation?.text === "Пять");
+  await complete("Five");
+  assert.equal(await preview.textContent(), "Five");
+  console.log("Clipboard read: late payload cannot overwrite typing or request translation after leaving the tab");
 }
 
 async function check(browser) {
@@ -235,6 +263,8 @@ async function check(browser) {
             };
           case "update_info":
             return { version: "0.1.41", status: { state: "idle" }, hasPrevious: false };
+          case "clipboard_text":
+            return new Promise((resolve) => { window.pendingRead = resolve; });
           case "translate":
             return new Promise((resolve, reject) => { window.pendingTranslation = { text: args.text, resolve, reject }; });
           case "paste_text":

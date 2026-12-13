@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { api, direction, errorText, type Provider, type Translation } from "../lib/api";
 import { translate } from "../lib/translate";
 import { isSuperseded } from "../lib/offline";
@@ -29,6 +29,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const request = useRef(0);
+  const clipboardRead = useRef(0);
   const timer = useRef<number>();
   const field = useRef<HTMLTextAreaElement>(null);
 
@@ -43,6 +44,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
     // Invalidate the previous reply immediately, including the debounce
     // interval and the case where the field has been cleared.
     const id = ++request.current;
+    clipboardRead.current++;
     const trimmed = text.trim();
     setBusy(!!trimmed);
     setCopied(false);
@@ -72,6 +74,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
   useLayoutEffect(() => {
     if (!incoming || incoming.seq === memory.handledSeq) return;
     memory.handledSeq = incoming.seq;
+    clipboardRead.current++;
     // An empty clipboard (hotkey) keeps whatever was in the field.
     const text = incoming.text.trim() ? incoming.text : source;
     if (text !== source) setSource(text);
@@ -88,7 +91,11 @@ export function Translate({ incoming, provider, providerName }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming?.seq]);
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useLayoutEffect(() => () => {
+    window.clearTimeout(timer.current);
+    clipboardRead.current++;
+    request.current++;
+  }, []);
 
   const onType = (value: string) => {
     setSource(value);
@@ -96,8 +103,11 @@ export function Translate({ incoming, provider, providerName }: Props) {
   };
 
   const paste = async () => {
+    // Ignore a late read after typing, switching tabs or a newer paste.
+    // In particular it must not start an unsolicited online translation.
+    const id = ++clipboardRead.current;
     const text = await api.clipboardText();
-    if (text) {
+    if (id === clipboardRead.current && text) {
       setSource(text);
       run(text);
     }
