@@ -1,7 +1,7 @@
 // «В проект…»: picks one of Papka's projects and sends the item there
 // with an optional caption. Papka shows it in the project card under
 // «Входящие»; it need not be running. Format: Papka's docs/INBOX.md.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorText, type PapkaProject } from "../lib/api";
 import { CloseIcon, ProjectIcon } from "./Icons";
 import { matchingProjects, initialProject, projectDestination } from "../lib/projectPicker";
@@ -24,6 +24,7 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const captionField = useRef<HTMLInputElement>(null);
+  const selectedProject = useRef<HTMLButtonElement>(null);
   const sending = useRef(false);
 
   useEffect(() => {
@@ -42,6 +43,11 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
   // Keep the explicit choice when the filter clears, but never send to a
   // hidden destination (including Enter in the search or caption field).
   const target = shown.find((p) => p.id === chosen);
+  // Reveal the destination without moving the caret from the caption or
+  // filter. The list may shrink when a network error wraps below it.
+  useLayoutEffect(() => {
+    selectedProject.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [target, filter, error]);
 
   const submit = async (id = chosen) => {
     if (!id || sending.current || !shown.some((p) => p.id === id)) return;
@@ -104,6 +110,7 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
           {shown.map((p) => (
             <button
               key={p.id}
+              ref={p.id === chosen ? selectedProject : null}
               className={`papka-project${p.id === chosen ? " active" : ""}`}
               title={`${p.id === active ? 'Активный проект Papka · ' : ''}Входящие: ${p.inbox}`}
               aria-pressed={p.id === chosen}
@@ -134,7 +141,7 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
         onChange={(e) => setCaption(e.target.value)}
       />
       <div className="papka-foot">
-        <span className={error ? "error" : "dim"} title={target?.inbox} role={error ? "alert" : "status"}>
+        <span className={error ? "error" : "dim"} title={error ?? target?.inbox} role={error ? "alert" : "status"}>
           {error ?? (target ? projectDestination(target) : shown.length ? "Выберите проект из списка" : "")}
         </span>
         <button className="btn primary" disabled={!target || busy} onClick={() => void submit()}>

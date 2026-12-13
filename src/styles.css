@@ -959,6 +959,15 @@ textarea {
   white-space: nowrap;
 }
 
+.papka-foot > span.error {
+  max-height: 3.75em;
+  line-height: 1.25;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-overflow: clip;
+}
+
 .papka-list {
   flex: 1;
   min-height: 0;

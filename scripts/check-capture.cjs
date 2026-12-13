@@ -308,6 +308,10 @@ async function check(browser) {
             return raw;
           }
           case "papka_projects":
+            if (window.longList) return {
+              projects: Array.from({ length: 30 }, (_, n) => ({ id: "p" + n, name: "Проект " + n, inbox: n + "/_Входящие" })),
+              active: "p29", last: null,
+            };
             return {
               projects: [
                 { id: "a", name: "Альфа", inbox: "A/_Входящие" },
@@ -317,6 +321,7 @@ async function check(browser) {
             };
           case "papka_send_capture":
             window.sent.push(options.headers["x-papka-project"]);
+            if (window.offline) throw "Папка входящих проекта «Проект 29» недоступна: " + "очень-длинная-деталь-".repeat(10);
             return "Бета";
           case "end_input":
             return;
@@ -448,6 +453,36 @@ async function check(browser) {
   await waitFor("papka_send_capture");
   assert.deepEqual(await page.evaluate(() => window.sent), ["b"]);
   console.log("Projects: hidden active target blocked, explicit visible choice delivered once");
+
+  await reopen();
+  await select();
+  await page.evaluate(() => { window.sent = []; window.longList = true; window.offline = true; });
+  await page.getByRole("button", { name: "В проект…" }).click();
+  const picked = page.locator(".papka-project.active");
+  await picked.waitFor();
+  const visibleChoice = () => picked.evaluate((el) => {
+    const list = el.parentElement.getBoundingClientRect();
+    const item = el.getBoundingClientRect();
+    return item.top >= list.top - 1 && item.bottom <= list.bottom + 1;
+  });
+  assert.ok(await visibleChoice(), "Active Papka destination is below the visible project list");
+  await filter.fill("Проект 29");
+  await filter.fill("");
+  assert.ok(await visibleChoice(), "Clearing a filter hid the selected project");
+  const caption = page.getByRole("textbox", { name: "Подпись записи" });
+  await caption.fill("Проверка повтора");
+  await send.click();
+  const failed = page.locator(".papka-foot [role=alert]");
+  await failed.waitFor();
+  assert.equal(await failed.getAttribute("title"), await failed.textContent());
+  assert.ok(await failed.evaluate((el) => el.clientHeight > 20 && el.scrollWidth <= el.clientWidth));
+  assert.ok(await visibleChoice(), "Error displaced the chosen destination");
+  assert.equal(await caption.inputValue(), "Проверка повтора");
+  await page.evaluate(() => { window.offline = false; window.longList = false; });
+  await send.click();
+  await page.locator(".papka-send").waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => window.sent), ["p29", "p29"]);
+  console.log("Project picker: active item revealed; long failure readable; retry retains caption and destination");
 
   const dragRegion = async () => {
     await page.mouse.move(100, 100);
