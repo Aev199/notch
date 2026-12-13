@@ -130,9 +130,27 @@ impl Settings {
 
 /// Writes through a temporary file so a crash never leaves half a JSON.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    use std::io::{ErrorKind, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (tmp, mut file) = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
+        match fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", tmp.display())),
+        }
+    };
+    let written = file.write_all(data);
+    drop(file); // close before renaming on Windows
+    written.and_then(|_| fs::rename(&tmp, path)).map_err(|e| {
+        // The draft can contain clipboard text or credentials. Remove only
+        // the file this invocation created, including after a failed write.
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
 }
 
 fn is_writable(dir: &Path) -> bool {
@@ -183,6 +201,31 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn failed_write_does_not_leave_a_history_draft() {
+        let dir = temp("history-draft");
+        let path = dir.join(HISTORY_FILE);
+        fs::create_dir(&path).unwrap(); // refuse the final rename
+        assert!(write_atomic(&path, b"synthetic draft").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(path.is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replacing_json_never_reuses_another_temp_file() {
+        let dir = temp("reserved");
+        let path = dir.join(SETTINGS_FILE);
+        let other = path.with_extension("tmp");
+        fs::write(&other, b"another writer").unwrap();
+        write_atomic(&path, b"first").unwrap();
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"another writer");
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
