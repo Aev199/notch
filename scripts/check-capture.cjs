@@ -705,6 +705,25 @@ async function checkEditor(page) {
   await placed.waitFor({ state: "detached" });
   assert.equal(await page.getByTitle("Отменить (Ctrl+Z)").isDisabled(), true);
   console.log("Editor gestures: cancelled motion and lost resize restore position without consuming Undo");
+
+  await open();
+  await page.evaluate(() => { window.holdImage = true; });
+  await page.keyboard.press("Control+v");
+  await page.waitForFunction(() => window.finishImage);
+  await rotate.click();
+  await page.waitForFunction(() => document.querySelector(".ed-canvas").width === 180);
+  await page.evaluate(() => { window.holdImage = false; window.finishImage(); });
+  await settle();
+  await settle();
+  assert.equal(await page.locator(".ed-canvas").evaluate((el) => el.width), 180, "Old paste reverted a newer rotation");
+  await page.getByRole("alert").filter({ hasText: "Повторите вставку" }).waitFor();
+  assert.equal(await page.locator(".ed-selection").count(), 0);
+  await page.keyboard.press("Control+v");
+  await page.locator(".ed-selection").waitFor();
+  await page.keyboard.press("Control+c");
+  await page.waitForFunction(() => window.saved.length);
+  assert.deepEqual(await page.evaluate(() => window.saved), [[180, 320]]);
+  console.log("Editor paste: a delayed reply cannot revert later edits; retry uses the rotated image");
 }
 
 async function check(browser) {
@@ -865,6 +884,7 @@ async function check(browser) {
             return bytes;
           }
           case "clipboard_image": {
+            if (window.holdImage) await new Promise((done) => { window.finishImage = done; });
             if (window.refuseImage) throw "В буфере обмена нет доступной картинки";
             const pixels = new ArrayBuffer(8 + 40 * 24 * 4);
             new Uint32Array(pixels, 0, 2).set([40, 24]);

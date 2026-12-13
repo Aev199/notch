@@ -346,11 +346,21 @@ export function Editor({ initialId }: { initialId: string }) {
     else redraw();
   };
 
+  // A delayed paste or save must not discard marks, text, or a gesture
+  // started after the command.
+  const latestEdit = useRef({ shapes, text });
+  useLayoutEffect(() => {
+    latestEdit.current = { shapes, text };
+  }, [shapes, text]);
+  const changedSinceRequest = () =>
+    latestEdit.current.shapes !== shapes || latestEdit.current.text !== text || !!draft.current || !!grab.current;
+
   // ---- pictures on top -----------------------------------------------------
   /** Puts a picture in the middle of the visible area, at most half its size. */
   const placeImage = (bitmap: ImageBitmap) => {
-    if (!isCurrent()) {
+    if (!isCurrent() || changedSinceRequest()) {
       bitmap.close();
+      if (isCurrent()) failure("Кадр изменился. Повторите вставку.");
       return;
     }
     const c = crop.current;
@@ -427,14 +437,6 @@ export function Editor({ initialId }: { initialId: string }) {
   }, [textOpen]);
 
   // ---- output ------------------------------------------------------------
-  // PNG encoding and the native save are asynchronous. Closing the window
-  // may discard a mark or text the user started after pressing Save.
-  const latestEdit = useRef({ shapes, text });
-  useLayoutEffect(() => {
-    latestEdit.current = { shapes, text };
-  }, [shapes, text]);
-  const changedSinceSave = () => latestEdit.current.shapes !== shapes || latestEdit.current.text !== text || !!draft.current || !!grab.current;
-
   /** PNG of the current crop; `bare` leaves the annotations out (for OCR). */
   const exportPng = async (bare = false): Promise<Uint8Array> => {
     if (!img) throw new Error("картинка не загружена");
@@ -466,14 +468,14 @@ export function Editor({ initialId }: { initialId: string }) {
         if (!isCurrent()) return;
         if (saved) {
           setPartial({ shapes, id: saved });
-          if (changedSinceSave()) failure("На полке предыдущая версия, буфер недоступен. Новые правки ещё не сохранены.");
+          if (changedSinceRequest()) failure("На полке предыдущая версия, буфер недоступен. Новые правки ещё не сохранены.");
           else setStatus(null);
           return;
         }
       }
       if (!isCurrent()) return;
       if (action === "save") {
-        if (changedSinceSave()) failure("Сохранена предыдущая версия. Новые правки ещё не сохранены.");
+        if (changedSinceRequest()) failure("Сохранена предыдущая версия. Новые правки ещё не сохранены.");
         else await getCurrentWindow().close();
       } else {
         if (retryId) setPartial({ shapes, id: retryId, copied: true });
