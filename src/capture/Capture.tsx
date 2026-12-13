@@ -69,6 +69,9 @@ export function Capture() {
   // A new picture was drawn and waits to be shown.
   const pendingShow = useRef(false);
   const loadSeq = useRef(0);
+  // Reused webview: reject repeated closes, and never let an old OCR/PNG
+  // completion close a newer capture or put its result on the clipboard.
+  const closing = useRef(true);
   const bitmapRef = useRef<ImageBitmap | null>(null);
 
   const unit = img ? unitOf(img.width, img.height) : 1;
@@ -78,6 +81,7 @@ export function Capture() {
   // ---- loading -----------------------------------------------------------
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
+    closing.current = true;
     try {
       const raw = new Uint8Array(await api.captureImage());
       const header = new DataView(raw.buffer, raw.byteOffset, 8);
@@ -93,6 +97,7 @@ export function Capture() {
       draft.current = null;
       live.current = null;
       pendingShow.current = true;
+      closing.current = false;
       setSel(null);
       setShapes([]);
       setRedo([]);
@@ -172,10 +177,11 @@ export function Capture() {
     if (!img || !pendingShow.current) return;
     pendingShow.current = false;
     const controller = new AbortController();
+    const seq = loadSeq.current;
     void framesPresented(2_000, 3, { requireFrames: true, signal: controller.signal })
-      .then(() => api.captureShow())
+      .then(() => seq === loadSeq.current && !closing.current ? api.captureShow() : undefined)
       .catch(() => {
-        if (!controller.signal.aborted) void api.captureClose();
+        if (!controller.signal.aborted && seq === loadSeq.current) void api.captureClose();
       });
     return () => controller.abort();
   }, [img]);
@@ -326,13 +332,16 @@ export function Capture() {
     ).finished;
   };
 
-  const run = async (job: () => Promise<void>) => {
-    if (busy || !img) return;
+  const run = async (job: (current: () => boolean) => Promise<void>) => {
+    if (busy || !img || closing.current) return;
+    const seq = loadSeq.current;
     setBusy(true);
     setStatus(null);
     try {
-      await job();
+      await job(() => seq === loadSeq.current && !closing.current);
     } catch (e) {
+      if (seq !== loadSeq.current) return;
+      closing.current = false;
       setStatus(errorText(e));
       setBusy(false);
     }
@@ -340,13 +349,16 @@ export function Capture() {
 
   /** To the shelf and the clipboard. The window goes first: it is done. */
   const done = () =>
-    run(async () => {
+    run(async (current) => {
       // Text still being typed belongs to the picture too.
       const typed = text && textMark(text.value, text.at, color, font);
       const out = picture(typed ? [...shapes, typed] : shapes);
       const png = await pngOf(out);
+      if (!current()) return;
       setText(null);
       await flyToNotch(out);
+      if (!current()) return;
+      closing.current = true;
       await api.captureClose();
       // A full-screen picture is tens of MB: not kept until the next capture.
       out.remove();
@@ -358,12 +370,18 @@ export function Capture() {
    *  project's inbox. The backend closes the window once it is written. */
   const sendToProject = async (project: string, caption: string) => {
     // Busy like «Готово»: no second way out while this one is on its way.
+    if (closing.current || busy) throw new Error("Снимок уже закрывается");
+    const seq = loadSeq.current;
     setBusy(true);
     try {
       const typed = text && textMark(text.value, text.at, color, font);
       const png = await exportPng(typed ? [...shapes, typed] : shapes);
+      if (seq !== loadSeq.current) throw new Error("Отправка отменена");
+      closing.current = true;
       return await api.papkaSendCapture(png, project, caption);
     } catch (e) {
+      if (seq !== loadSeq.current) throw e;
+      closing.current = false;
       setBusy(false);
       throw e;
     }
@@ -371,12 +389,26 @@ export function Capture() {
 
   /** Reads the text in the area; `translate` sends it to the translator. */
   const readText = (translate: boolean) =>
-    run(async () => {
-      const { text: found } = await api.ocrPng(await exportPng([]));
+    run(async (current) => {
+      const png = await exportPng([]);
+      if (!current()) return;
+      const { text: found } = await api.ocrPng(png);
+      if (!current()) return;
+      closing.current = true;
       await api.captureText(found, translate);
     });
 
-  const cancel = () => void api.captureClose();
+  const cancel = () => {
+    if (closing.current) return;
+    closing.current = true;
+    const seq = ++loadSeq.current;
+    void api.captureClose().catch((e) => {
+      if (seq !== loadSeq.current) return;
+      closing.current = false;
+      setBusy(false);
+      setStatus(errorText(e));
+    });
+  };
 
   // ---- keyboard ----------------------------------------------------------
   const keys = useRef({ done, cancel, undo, redoOne, img, tool });

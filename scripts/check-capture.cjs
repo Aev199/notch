@@ -1,0 +1,105 @@
+// Optional smoke test of the built capture window. Requires Playwright + Chromium;
+// only the Tauri IPC boundary is simulated, never the user's desktop or clipboard.
+// npm run build && node scripts/check-capture.cjs
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { chromium } = require("playwright");
+
+async function check(browser) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/*", (route) => {
+    const { origin, pathname } = new URL(route.request().url());
+    if (origin !== "https://notch.test" || !/^\/(index\.html|assets\/[\w.-]+)$/.test(pathname)) return route.abort();
+    return route.fulfill({ path: path.join(__dirname, "..", "dist", pathname) });
+  });
+  await page.addInitScript(() => {
+    const listeners = {};
+    window.calls = [];
+    window.reopen = () => listeners["capture-open"]({ payload: null });
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (handler) => handler,
+      async invoke(cmd, args) {
+        window.calls.push(cmd);
+        switch (cmd) {
+          case "plugin:event|listen":
+            listeners[args.event] = args.handler;
+            return 1;
+          case "get_settings":
+            return { animations: true };
+          case "capture_image": {
+            const raw = new ArrayBuffer(8 + innerWidth * innerHeight * 4);
+            new Uint32Array(raw, 0, 2).set([innerWidth, innerHeight]);
+            new Uint8Array(raw, 8).fill(195);
+            return raw;
+          }
+          case "ocr_png":
+            return new Promise((resolve, reject) => { window.ocr = { resolve, reject }; });
+          case "capture_show":
+          case "capture_close":
+          case "capture_text":
+          case "editor_result":
+            return;
+          default:
+            throw Error("Unexpected command: " + cmd);
+        }
+      },
+    };
+  });
+
+  const calls = () => page.evaluate(() => window.calls.filter((cmd) => !cmd.includes("|") && cmd !== "get_settings"));
+  const waitFor = (cmd) => page.waitForFunction((name) => window.calls.includes(name), cmd);
+  const reopen = async () => {
+    await page.evaluate(() => { window.calls.length = 0; window.reopen(); });
+    await waitFor("capture_show");
+    assert.deepEqual(await calls(), ["capture_image", "capture_show"]);
+  };
+  const select = async () => {
+    await page.mouse.move(360, 120);
+    await page.mouse.down();
+    await page.mouse.move(780, 340, { steps: 3 });
+    await page.mouse.up();
+    await page.locator(".cap-bar").waitFor();
+  };
+
+  await page.goto("https://notch.test/index.html?capture=1");
+  await waitFor("capture_show");
+  for (const outcome of ["resolve", "reject"]) {
+    await select();
+    await page.getByRole("button", { name: "Текст", exact: true }).click();
+    await waitFor("ocr_png");
+    await page.keyboard.press("Escape");
+    await waitFor("capture_close");
+    await reopen();
+    await page.evaluate((outcome) => {
+      if (outcome === "resolve") window.ocr.resolve({ text: "old" });
+      else window.ocr.reject("old error");
+    }, outcome);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.deepEqual(await calls(), ["capture_image", "capture_show"], "Cancelled OCR touched a new capture");
+    assert.equal(await page.locator(".cap-status").count(), 0);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await calls(), ["capture_image", "capture_show", "capture_close"]);
+    await reopen();
+  }
+  await select();
+  await page.getByRole("button", { name: "Перевести" }).click();
+  await waitFor("ocr_png");
+  await page.evaluate(() => window.ocr.resolve({ text: "current" }));
+  await waitFor("capture_text");
+  assert.deepEqual(await calls(), ["capture_image", "capture_show", "ocr_png", "capture_text"]);
+  assert.deepEqual(errors, []);
+  console.log("Capture: cancelled and current OCR, failure isolation, repeated Escape, reopen OK");
+}
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  try {
+    await check(browser);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => { console.error(error); process.exitCode = 1; });
