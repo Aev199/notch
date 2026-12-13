@@ -189,6 +189,49 @@ async function check(browser) {
     assert.deepEqual(await savedSizes(), [[420, 220]]);
   }
   console.log("Region: no early export; complete, cancelled and interrupted drags; full-screen Enter OK");
+
+  await reopen();
+  await select();
+  const slider = page.getByRole("slider");
+  const oldWidth = await slider.inputValue();
+  await slider.press("ArrowRight");
+  assert.equal(Number(await slider.inputValue()), Number(oldWidth) + 1);
+  assert.equal(await slider.evaluate((el) => getComputedStyle(el).outlineWidth), "2px");
+  await slider.press("Escape");
+  assert.deepEqual(await calls(), ["capture_image", "capture_show", "capture_close"], "Esc after width change");
+
+  await reopen();
+  await select();
+  await page.getByTitle("Отмена (Esc)").press("Enter");
+  assert.deepEqual(await calls(), ["capture_image", "capture_show", "capture_close"], "Focused Cancel must not save");
+  await reopen();
+  await select();
+  const picker = page.getByRole("button", { name: "В проект…" });
+  await picker.press("Enter");
+  const beta = page.getByRole("button", { name: "Бета", exact: true });
+  await beta.press("Enter");
+  assert.equal(await beta.getAttribute("aria-pressed"), "true");
+  await beta.press("v");
+  assert.equal(await page.locator(".capture.tool-arrow").count(), 1);
+  await page.getByRole("button", { name: "Закрыть", exact: true }).press("Enter");
+  assert.equal(await page.locator(".papka-send").count(), 0);
+  await picker.click();
+  await filter.press("Escape");
+  assert.equal(await page.locator(".papka-send").count(), 0);
+  assert.equal((await calls()).includes("capture_close"), false);
+  assert.equal((await calls()).includes("editor_result"), false);
+  assert.equal((await calls()).includes("papka_send_capture"), false);
+  await page.keyboard.press("t");
+  await page.mouse.click(450, 175);
+  const mark = page.locator(".ed-text");
+  await mark.fill("Отменённая пометка");
+  await mark.press("Escape");
+  assert.equal(await mark.count(), 0);
+  assert.equal((await calls()).includes("capture_close"), false);
+  await page.keyboard.press("Escape");
+  await waitFor("capture_close");
+  assert.deepEqual(await savedSizes(), []);
+  console.log("Keyboard: slider, focused Cancel, nested picker and text-field precedence OK");
   assert.deepEqual(errors, []);
 }
 

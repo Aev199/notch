@@ -422,20 +422,31 @@ export function Capture() {
   };
 
   // ---- keyboard ----------------------------------------------------------
-  const keys = useRef({ done, cancel, undo, redoOne, img, tool });
-  keys.current = { done, cancel, undo, redoOne, img, tool };
+  const keys = useRef({ done, cancel, undo, redoOne, img, tool, papka, busy });
+  keys.current = { done, cancel, undo, redoOne, img, tool, papka, busy };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
       // Until release, sel is still the previous region (or null = full
       // screen). Never let a shortcut export that instead of the live box.
       if (drag.current && e.key !== "Escape") {
         e.preventDefault();
         return;
       }
-      // The text field has its own keys (Enter, Esc).
-      if ((e.target as HTMLElement).closest?.("textarea, select, input")) return;
-      const { done, cancel, undo, redoOne, img, tool } = keys.current;
+      const target = e.target as HTMLElement;
+      const { done, cancel, undo, redoOne, img, tool, papka, busy } = keys.current;
       const ctrl = e.ctrlKey || e.metaKey;
+      // The picker owns its keyboard, including while projects are loading
+      // and focus may still be on its opener. Esc peels off one layer.
+      if (papka) {
+        if (e.key === "Escape" && !busy) setPapka(false);
+        if (e.key === "Escape" || (ctrl && e.code === "KeyS")) e.preventDefault();
+        return;
+      }
+      // Enter activates the focused action, not a second implicit «Готово».
+      // Keep editing keys native; the width slider has no Esc of its own.
+      if (e.key === "Enter" && target.closest?.("button")) return;
+      if (target.closest?.("textarea, select, input") && !(e.key === "Escape" && target.matches('input[type="range"]'))) return;
       if (e.key === "Escape") cancel();
       else if (e.key === "Enter" || (ctrl && (e.code === "KeyC" || e.code === "KeyS"))) void done();
       else if (ctrl && e.code === "KeyZ") (e.shiftKey ? redoOne : undo)();
