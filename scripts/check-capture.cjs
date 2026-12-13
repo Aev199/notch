@@ -20,6 +20,8 @@ async function check(browser) {
   });
   await page.addInitScript(() => {
     const listeners = {};
+    let frame = 0;
+    window.animationMode = (animations) => listeners.settings({ payload: { animations } });
     window.calls = [];
     window.saved = [];
     window.addEventListener("pointerdown", (e) => { window.pointer = e.pointerId; });
@@ -41,6 +43,7 @@ async function check(browser) {
             const raw = new ArrayBuffer(8 + innerWidth * innerHeight * 4);
             new Uint32Array(raw, 0, 2).set([innerWidth, innerHeight]);
             new Uint8Array(raw, 8).fill(195);
+            new Uint8Array(raw, 8, 4).set([++frame, 12, 32, 255]);
             return raw;
           }
           case "papka_projects":
@@ -58,7 +61,12 @@ async function check(browser) {
             return;
           case "ocr_png":
             return new Promise((resolve, reject) => { window.ocr = { resolve, reject }; });
-          case "capture_show":
+          case "capture_show": {
+            const canvas = document.querySelector(".cap-canvas");
+            const sample = canvas.getContext("2d").getImageData(0, 0, 1, 1).data;
+            window.correctFrame = sample[0] === frame && sample[3] === 255;
+            return;
+          }
           case "capture_close":
           case "capture_text":
             return;
@@ -319,6 +327,25 @@ async function check(browser) {
     await page.keyboard.press("Escape");
   }
   console.log("Layout: size, toolbar, project panel and errors fit at right/bottom edge and on narrow screens");
+
+  // A reused capture window changes bounds when the next monitor differs.
+  // Include the transition after successful output as well as after Esc.
+  for (let i = 0; i < 10; i++) {
+    const viewport = i % 2 ? { width: 360, height: 640 } : { width: 1280, height: 720 };
+    await page.evaluate((enabled) => window.animationMode(enabled), i < 5);
+    await page.setViewportSize(viewport);
+    await reopen();
+    assert.equal(await page.evaluate(() => window.correctFrame), true, "Stale pixels at reveal");
+    const canvas = page.locator(".cap-canvas");
+    assert.deepEqual(await canvas.evaluate((el) => [el.width, el.height]), [viewport.width, viewport.height]);
+    assert.equal(await page.locator(".cap-size, .cap-status, .cap-fly").count(), 0);
+    await dragRegion();
+    await page.mouse.up();
+    if (i % 3 === 0) await page.keyboard.press("Enter");
+    else await page.keyboard.press("Escape");
+    await waitFor("capture_close");
+  }
+  console.log("Reuse: ten monitor-size changes after Escape and save with no stale or missing canvas");
   assert.deepEqual(errors, []);
 }
 

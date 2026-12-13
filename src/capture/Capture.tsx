@@ -75,7 +75,9 @@ export function Capture() {
   // Reused webview: reject repeated closes, and never let an old OCR/PNG
   // completion close a newer capture or put its result on the clipboard.
   const closing = useRef(true);
-  const bitmapRef = useRef<ImageBitmap | null>(null);
+  // A resize may commit a render with the old image before setImg lands.
+  // Free its ~33 MB at 4K only when React actually replaces it (or unmounts).
+  useLayoutEffect(() => () => img?.close(), [img]);
 
   const unit = img ? unitOf(img.width, img.height) : 1;
   /** Image pixels per CSS pixel. */
@@ -114,9 +116,6 @@ export function Capture() {
       setPapka(false);
       root.current?.querySelectorAll(".cap-fly").forEach((el) => el.remove());
       setView({ w: window.innerWidth, h: window.innerHeight });
-      // A 4K screen is ~33 MB of pixels: free the previous one right away.
-      bitmapRef.current?.close();
-      bitmapRef.current = bitmap;
       setImg(bitmap);
     } catch {
       // Nothing to show: let the next PrintScreen start afresh.
@@ -131,6 +130,7 @@ export function Capture() {
     window.addEventListener("resize", onResize);
     return () => {
       ++loadSeq.current;
+      cancelAnimationFrame(frame.current);
       void unlisten.then((off) => off());
       window.removeEventListener("resize", onResize);
     };
