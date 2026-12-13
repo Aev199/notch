@@ -188,13 +188,11 @@ async fn shelf_image(id: String, state: State<'_, Shared>) -> Result<tauri::ipc:
 /// width and height (u32 LE), then RGBA pixels.
 #[tauri::command]
 async fn clipboard_image() -> Result<tauri::ipc::Response, String> {
-    let img = arboard::Clipboard::new()
-        .and_then(|mut c| c.get_image())
-        .map_err(|_| "в буфере обмена нет картинки".to_string())?;
-    let mut out = Vec::with_capacity(8 + img.bytes.len());
-    out.extend_from_slice(&(img.width as u32).to_le_bytes());
-    out.extend_from_slice(&(img.height as u32).to_le_bytes());
-    out.extend_from_slice(&img.bytes);
+    let (width, height, rgba) = clip::read_image()?;
+    let mut out = Vec::with_capacity(8 + rgba.len());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&rgba);
     Ok(tauri::ipc::Response::new(out))
 }
 

@@ -676,9 +676,17 @@ async function checkEditor(page) {
   console.log("Editor save: a new rotation or gesture outlives the old write, second save uses latest pixels");
 
   await open();
-  await page.keyboard.press("Control+v");
   const placed = page.locator(".ed-selection");
+  await page.evaluate(() => { window.refuseImage = true; });
+  await page.keyboard.press("Control+v");
+  await page.getByRole("alert").filter({ hasText: "нет доступной картинки" }).waitFor();
+  assert.equal(await placed.count(), 0);
+  assert.equal(await page.getByTitle("Отменить (Ctrl+Z)").isDisabled(), true);
+  await page.evaluate(() => { window.refuseImage = false; });
+  await page.keyboard.press("Control+v");
   await placed.waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
+  console.log("Editor paste: protected clipboard refused without changing history, ordinary retry succeeds");
   const geometry = () => placed.boundingBox();
   const original = await geometry();
   for (const [target, event] of [[placed, "pointercancel"], [placed.locator(".ed-handle"), "lostpointercapture"]]) {
@@ -857,6 +865,7 @@ async function check(browser) {
             return bytes;
           }
           case "clipboard_image": {
+            if (window.refuseImage) throw "В буфере обмена нет доступной картинки";
             const pixels = new ArrayBuffer(8 + 40 * 24 * 4);
             new Uint32Array(pixels, 0, 2).set([40, 24]);
             new Uint8Array(pixels, 8).fill(255);

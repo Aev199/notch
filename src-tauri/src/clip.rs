@@ -152,14 +152,20 @@ pub fn request_translation(app: &AppHandle, text: String, focus: bool) {
 /// "take from clipboard" button for what the automatic rule skipped).
 pub fn image_to_shelf(app: &AppHandle) -> Result<(), String> {
     let shared = app.state::<Shared>().inner().clone();
-    let img = read_public(win::clipboard_sequence(), public_sequence, || {
-        arboard::Clipboard::new().ok()?.get_image().ok()
-    }).ok_or("В буфере обмена нет доступной картинки")?;
-    let (w, h) = (img.width as u32, img.height as u32);
-    let encoded = shelf::encode(w, h, img.bytes.into_owned())?;
+    let (w, h, rgba) = read_image()?;
+    let encoded = shelf::encode(w, h, rgba)?;
     lock(&shared.shelf).insert(encoded, now_ms())?;
     emit_shelf(app);
     Ok(())
+}
+
+/// Both explicit image reads (shelf and editor) require one unchanged
+/// public clipboard revision, just like the text reader.
+pub fn read_image() -> Result<(u32, u32, Vec<u8>), String> {
+    let img = read_public(win::clipboard_sequence(), public_sequence, || {
+        arboard::Clipboard::new().ok()?.get_image().ok()
+    }).ok_or("В буфере обмена нет доступной картинки")?;
+    Ok((img.width as u32, img.height as u32, img.bytes.into_owned()))
 }
 
 /// Current clipboard text, if any.

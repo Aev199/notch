@@ -359,6 +359,7 @@ export function Editor({ initialId }: { initialId: string }) {
     const h = bitmap.height * k;
     const s: Shape = { t: "image", src: bitmap, x: c.x + (c.w - w) / 2, y: c.y + (c.h - h) / 2, width: w, height: h };
     commit([...shapes, s]);
+    setStatus(null);
     setSelected(shapes.length);
     setTool("select");
   };
