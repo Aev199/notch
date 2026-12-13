@@ -152,6 +152,8 @@ export function Shelf({ items, onError, onNotice }: Props) {
     }
   };
 
+  const removeGroup = (id: string) => void api.shelfRemoveGroup(id).catch((e) => onError(errorText(e)));
+
   const copy = async (item: ShelfItem) => {
     try {
       await api.shelfCopy(item.id);
@@ -215,7 +217,7 @@ export function Shelf({ items, onError, onNotice }: Props) {
           >
             Тащить все
           </button>
-          <button className="btn danger" onClick={() => void api.shelfRemoveGroup(openGroup)}>
+          <button className="btn danger" onClick={() => removeGroup(openGroup)}>
             Удалить группу
           </button>
         </div>
@@ -284,7 +286,7 @@ export function Shelf({ items, onError, onNotice }: Props) {
                     </button>
                   </>
                 ) : (
-                  <button className="icon-btn small danger" title="Удалить группу" onClick={() => void api.shelfRemoveGroup(tile.key)}>
+                  <button className="icon-btn small danger" title="Удалить группу" onClick={() => removeGroup(tile.key)}>
                     <TrashIcon width={13} height={13} />
                   </button>
                 )}

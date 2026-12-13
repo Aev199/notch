@@ -352,9 +352,12 @@ async fn editor_result(request: tauri::ipc::Request<'_>, app: AppHandle, state: 
 }
 
 #[tauri::command]
-fn shelf_remove(id: String, app: AppHandle, state: State<'_, Shared>) {
-    lock(&state.shelf).remove(&id);
+fn shelf_remove(id: String, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
+    let mut shelf = lock(&state.shelf);
+    let removed = shelf.get(&id).is_none() || shelf.remove(&id);
+    drop(shelf);
     state::emit_shelf(&app);
+    if removed { Ok(()) } else { Err("Не удалось удалить снимок. Проверьте доступ к файлам и повторите.".into()) }
 }
 
 /// "Take the picture from the clipboard" on the shelf.
@@ -365,9 +368,10 @@ async fn shelf_from_clipboard(app: AppHandle) -> Result<(), String> {
 
 /// Clears the loose screenshots; groups stay unless `everything`.
 #[tauri::command]
-fn shelf_clear(everything: bool, app: AppHandle, state: State<'_, Shared>) {
-    lock(&state.shelf).clear(everything);
+fn shelf_clear(everything: bool, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
+    let failed = lock(&state.shelf).clear(everything);
     state::emit_shelf(&app);
+    if failed == 0 { Ok(()) } else { Err(format!("Не все снимки удалены. Осталось удалить: {failed}.")) }
 }
 
 /// Drops screenshots or groups (`ids`) onto a screenshot or group (`target`).
@@ -385,9 +389,13 @@ fn shelf_ungroup(id: String, app: AppHandle, state: State<'_, Shared>) {
 }
 
 #[tauri::command]
-fn shelf_remove_group(group: String, app: AppHandle, state: State<'_, Shared>) {
-    lock(&state.shelf).remove_group(&group);
+fn shelf_remove_group(group: String, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
+    let mut shelf = lock(&state.shelf);
+    let requested = shelf.group_items(&group).len();
+    let failed = requested - shelf.remove_group(&group);
+    drop(shelf);
     state::emit_shelf(&app);
+    if failed == 0 { Ok(()) } else { Err(format!("Часть группы не удалена. Осталось удалить: {failed}.")) }
 }
 
 #[tauri::command]

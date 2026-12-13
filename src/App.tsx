@@ -250,7 +250,7 @@ export default function App() {
                     </button>
                   )}
                   {shownTab === "shelf" && shelf.some((i) => !i.group) && (
-                    <button className="btn" title="Удалить скриншоты вне групп" onClick={() => void api.shelfClear()}>
+                    <button className="btn" title="Удалить скриншоты вне групп" onClick={() => void api.shelfClear().catch((e) => showError(errorText(e)))}>
                       Очистить
                     </button>
                   )}

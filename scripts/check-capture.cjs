@@ -254,6 +254,19 @@ async function checkShelf(page) {
   await tile.locator(".pop").waitFor();
   assert.equal(await toast.count(), 0);
   console.log("Shelf: long errors stay in the window; successful retry clears the warning");
+
+  await tile.getByTitle("Удалить", { exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "Не удалось удалить снимок" }).waitFor();
+  assert.equal(await tile.count(), 1);
+  await page.getByTitle("Удалить скриншоты вне групп").click();
+  await page.getByRole("alert").filter({ hasText: "Не все снимки удалены" }).waitFor();
+  await supply([["a", "group"], ["b", "group"]]);
+  const group = page.locator(".tile.group");
+  await group.hover();
+  await group.getByTitle("Удалить группу").click();
+  await page.getByRole("alert").filter({ hasText: "Часть группы не удалена" }).waitFor();
+  assert.equal(await group.count(), 1);
+  console.log("Shelf: failures on deleting an item, loose shots or a group are visible");
 }
 
 async function checkEditor(page) {
@@ -678,6 +691,12 @@ async function check(browser) {
               throw "Текст распознан, но не скопирован в буфер. Повторите «" + label + "».";
             }
             return;
+          case "shelf_remove":
+            throw "Не удалось удалить снимок";
+          case "shelf_clear":
+            throw "Не все снимки удалены";
+          case "shelf_remove_group":
+            throw "Часть группы не удалена";
           case "shelf_copy":
             if (window.longCopyError) throw "Не удалось прочитать файл: " + "путь".repeat(170);
             window.retried.push(args.id);

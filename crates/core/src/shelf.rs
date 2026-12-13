@@ -182,6 +182,15 @@ fn write_pair(full: &Path, thumb: &Path, enc: &Encoded) -> io::Result<()> {
     Ok(())
 }
 
+// Thumbnail first: a missing thumbnail can be rebuilt from the original.
+// If deletion fails, keep the card visible so the user can retry.
+fn delete_files(item: &ShelfItem) -> bool {
+    [&item.thumb_path, &item.path].into_iter().all(|path| match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    })
+}
+
 impl Shelf {
     /// Opens (and creates) the shelf folder and loads the screenshots that are
     /// already there, newest first.
@@ -363,10 +372,7 @@ impl Shelf {
     /// Deletes a whole group with its files.
     pub fn remove_group(&mut self, gid: &str) -> usize {
         let ids: Vec<String> = self.group_items(gid).iter().map(|i| i.id.clone()).collect();
-        for id in &ids {
-            self.remove(id);
-        }
-        ids.len()
+        ids.iter().filter(|id| self.remove(id)).count()
     }
 
     fn paths(&self, stem: &str) -> (PathBuf, PathBuf) {
@@ -486,9 +492,10 @@ impl Shelf {
 
     pub fn remove(&mut self, id: &str) -> bool {
         let Some(pos) = self.items.iter().position(|i| i.id == id) else { return false };
-        let item = self.items.remove(pos);
-        let _ = fs::remove_file(&item.path);
-        let _ = fs::remove_file(&item.thumb_path);
+        if !delete_files(&self.items[pos]) {
+            return false;
+        }
+        self.items.remove(pos);
         if self.pixel_hashes.remove(id).is_some() {
             self.save_hashes();
         }
@@ -501,21 +508,28 @@ impl Shelf {
 
     /// Deletes the loose screenshots; groups are kept (they were made on purpose).
     /// With `everything` the groups go too.
-    pub fn clear(&mut self, everything: bool) {
-        let (gone, kept): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.items).into_iter().partition(|i| everything || i.group.is_none());
-        for item in gone {
-            let _ = fs::remove_file(&item.path);
-            let _ = fs::remove_file(&item.thumb_path);
-        }
-        self.items = kept;
+    /// Returns how many requested deletions failed.
+    pub fn clear(&mut self, everything: bool) -> usize {
+        let mut failed = 0;
+        self.items.retain(|item| {
+            if !everything && item.group.is_some() {
+                return true;
+            }
+            if delete_files(item) {
+                return false;
+            }
+            failed += 1;
+            true
+        });
         let items = &self.items;
         self.pixel_hashes.retain(|id, _| items.iter().any(|i| &i.id == id));
         self.save_hashes();
         if everything {
-            self.groups.clear();
-            self.save_groups();
+            self.groups.retain(|id, _| items.iter().any(|i| &i.id == id));
+            self.dissolve_singletons();
+            self.sync_group_fields();
         }
+        failed
     }
 
     /// The ring: at most `limit` loose screenshots (oldest deleted first);
@@ -648,6 +662,52 @@ mod tests {
         let mut shelf = Shelf::open(&dir, 5).unwrap();
         assert!(shelf.add_rgba(10, 10, vec![0; 12], 1).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_file_removal_keeps_the_card_for_retry() {
+        let dir = temp_dir("retry-remove");
+        let mut shelf = Shelf::open(&dir, 3).unwrap();
+        let item = shelf.add_rgba(4, 4, pixels(4, 4, 1), 1).unwrap().unwrap();
+        // A directory in place of a file fails deterministically even when
+        // the test runner is privileged. Preserve the real PNG for retry.
+        let png = dir.join("held.png");
+        fs::rename(&item.path, &png).unwrap();
+        fs::create_dir(&item.path).unwrap();
+        assert!(!shelf.remove(&item.id));
+        assert!(shelf.get(&item.id).is_some());
+        fs::remove_dir(&item.path).unwrap();
+        fs::rename(png, &item.path).unwrap();
+        let mut reopened = Shelf::open(&dir, 3).unwrap();
+        assert_eq!(reopened.items().len(), 1);
+        assert!(reopened.remove(&item.id));
+        assert!(!Path::new(&item.path).exists());
+        assert!(!Path::new(&item.thumb_path).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_thumbnail_removal_keeps_the_original_and_only_removes_unblocked_items() {
+        let dir = temp_dir("retry-clear");
+        let mut shelf = Shelf::open(&dir, 5).unwrap();
+        let item = shelf.add_rgba(4, 4, pixels(4, 4, 1), 1).unwrap().unwrap();
+        let other = shelf.add_rgba(4, 4, pixels(4, 4, 2), 2).unwrap().unwrap();
+        fs::remove_file(&item.thumb_path).unwrap();
+        fs::create_dir(&item.thumb_path).unwrap();
+        assert_eq!(shelf.clear(false), 1);
+        assert_eq!(shelf.items().len(), 1);
+        assert!(Path::new(&item.path).is_file());
+        assert!(!Path::new(&other.path).exists());
+        let next = shelf.add_rgba(4, 4, pixels(4, 4, 3), 3).unwrap().unwrap();
+        let gid = shelf.group(std::slice::from_ref(&item.id), &next.id, 4).unwrap();
+        assert_eq!(shelf.remove_group(&gid), 1);
+        assert!(shelf.get(&item.id).unwrap().group.is_none());
+        assert!(Path::new(&item.path).is_file());
+        fs::remove_dir(&item.thumb_path).unwrap();
+        assert_eq!(shelf.clear(true), 0);
+        assert!(shelf.items().is_empty());
+        assert!(!Path::new(&item.path).exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
