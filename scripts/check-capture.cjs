@@ -269,6 +269,26 @@ async function checkTranslation(page) {
   await page.waitForFunction(() => window.pendingTranslation?.text === "Новый запрос");
   assert.equal(await requests(), 1);
   console.log("Translation hotkey: empty input restores focus without submitting a previous draft");
+
+  await page.evaluate(() => window.pendingTranslation.resolve({ text: "New request", from: "ru", to: "en", provider: "google" }));
+  await page.getByText("New request", { exact: true }).waitFor();
+  await page.getByTitle("Настройки", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Сервис" }).selectOption("deepl");
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await page.waitForFunction(() => window.saving);
+  await page.evaluate(() => window.saving.resolve(window.saving.settings));
+  await page.getByText("Сохранено", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Перевод", exact: true }).click();
+  assert.equal(await field.inputValue(), "Новый запрос");
+  assert.equal(await copy.isDisabled(), true, "The previous service result could be copied under a new provider");
+  assert.equal(await page.getByText("New request", { exact: true }).count(), 0);
+  assert.equal(await requests(), 1, "Changing services submitted a draft automatically");
+  await field.press("Control+Enter");
+  await page.waitForFunction(() => window.calls.filter((c) => c === "translate").length === 2);
+  await page.evaluate(() => window.pendingTranslation.resolve({ text: "Current result", from: "ru", to: "en", provider: "deepl" }));
+  await page.getByText("Current result", { exact: true }).waitFor();
+  assert.equal(await copy.isEnabled(), true);
+  console.log("Translation service change: keep source, hide old result, wait for explicit retranslation");
 }
 
 async function checkFiles(page) {

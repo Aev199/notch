@@ -24,7 +24,8 @@ const memory = { source: "", result: null as Translation | null, handledSeq: 0 }
 
 export function Translate({ incoming, provider, providerName }: Props) {
   const [source, setSource] = useState(memory.source);
-  const [result, setResult] = useState<Translation | null>(memory.result);
+  const [reply, setResult] = useState<Translation | null>(memory.result);
+  const result = reply?.provider === provider ? reply : null;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
