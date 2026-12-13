@@ -516,11 +516,17 @@ export function Capture() {
     // Under the area; above it at the bottom of the screen; inside it when
     // the area fills the screen.
     if (bottom + GAP + bar.h <= view.h) barTop = bottom + GAP;
-    else if (area.y - GAP - bar.h >= 0) barTop = area.y - GAP - bar.h;
-    else barTop = bottom - GAP - bar.h;
+    // At the lower edge leave room for the size label above the frame.
+    else if (area.y - GAP - bar.h >= 0) barTop = Math.max(GAP, area.y - 24 - GAP - bar.h);
+    else barTop = Math.max(GAP, bottom - GAP - bar.h);
     barLeft = Math.max(GAP, Math.min(right - bar.w, view.w - bar.w - GAP));
   }
   const labelTop = area && area.y >= 26 ? area.y - 24 : (area?.y ?? 0) + 6;
+  // Near the right edge anchor by the far side, so even the label of a
+  // tiny selection fits without guessing the exact width of its digits.
+  const labelEdge = area && area.x > view.w - 112
+    ? { right: Math.max(GAP, view.w - area.x - area.w) }
+    : { left: Math.max(GAP, (area?.x ?? 0) + (area && area.y >= 26 ? 0 : 6)) };
 
   return (
     <div
@@ -553,7 +559,7 @@ export function Capture() {
       )}
 
       {sel && area && !flying && (
-        <div className="cap-size" style={{ left: area.x + (area.y >= 26 ? 0 : 6), top: labelTop }}>
+        <div className="cap-size" style={{ ...labelEdge, top: labelTop }}>
           {Math.round(sel.w)}x{Math.round(sel.h)}
         </div>
       )}
@@ -663,7 +669,12 @@ export function Capture() {
           <button className="btn" disabled={busy} onClick={cancel}>Закрыть</button>
         </div>
       ) : (status || (busy && !flying)) && (
-        <div className={`cap-status${status ? " error" : ""}`} role={status ? "alert" : "status"}>{status ?? "Секунду…"}</div>
+        <div
+          className={`cap-status${status ? " error" : ""}${showBar && barTop > view.h / 2 ? " at-top" : ""}`}
+          role={status ? "alert" : "status"}
+        >
+          {status ?? "Секунду…"}
+        </div>
       )}
     </div>
   );

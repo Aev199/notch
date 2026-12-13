@@ -9,7 +9,10 @@ async function check(browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.setDefaultTimeout(5000);
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => {
+    console.error(error.message);
+    errors.push(error.message);
+  });
   await page.route("**/*", (route) => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin !== "https://notch.test" || !/^\/(index\.html|assets\/[\w.-]+)$/.test(pathname)) return route.abort();
@@ -21,6 +24,7 @@ async function check(browser) {
     window.saved = [];
     window.addEventListener("pointerdown", (e) => { window.pointer = e.pointerId; });
     window.reopen = () => listeners["capture-open"]({ payload: null });
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (event) => delete listeners[event] };
     window.__TAURI_INTERNALS__ = {
       transformCallback: (handler) => handler,
       async invoke(cmd, args, options) {
@@ -29,6 +33,8 @@ async function check(browser) {
           case "plugin:event|listen":
             listeners[args.event] = args.handler;
             return 1;
+          case "plugin:event|unlisten":
+            return;
           case "get_settings":
             return { animations: true };
           case "capture_image": {
@@ -63,7 +69,7 @@ async function check(browser) {
           case "editor_result": {
             const png = new DataView(args.buffer, args.byteOffset, args.byteLength);
             window.saved.push([png.getUint32(16), png.getUint32(20)]);
-            if (window.failSave) throw "Нет места на диске";
+            if (window.failSave) throw "Нет места на диске: " + "очень-длинное-имя-".repeat(4);
             return window.failCopy ? "shot-123" : null;
           }
           default:
@@ -77,7 +83,7 @@ async function check(browser) {
   const waitFor = (cmd) => page.waitForFunction((name) => window.calls.includes(name), cmd);
   const reopen = async () => {
     await page.evaluate(() => { window.calls.length = 0; window.saved.length = 0; window.reopen(); });
-    await waitFor("capture_show");
+    await page.waitForFunction(() => window.calls.includes("capture_show") || window.calls.includes("capture_close"));
     assert.deepEqual(await calls(), ["capture_image", "capture_show"]);
   };
   const select = async () => {
@@ -275,6 +281,44 @@ async function check(browser) {
   assert.deepEqual(await page.evaluate(() => window.retried), ["shot-123", "shot-123"]);
   assert.deepEqual(await savedSizes(), [[1280, 720]], "Clipboard retry must not insert another shelf item");
   console.log("Save: failed write preserves area and text; clipboard-only retry never resaves OK");
+
+  const rectangle = (selector) => page.locator(selector).boundingBox();
+  const inBounds = (box, viewport) =>
+    box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width && box.y + box.height <= viewport.height;
+  const separate = (a, b) => a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height;
+  const settled = () => page.evaluate(() => Promise.allSettled(document.getAnimations().map((animation) => animation.finished)));
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 640, height: 480 }, { width: 360, height: 640 }]) {
+    // Verify each layout in a freshly opened window. Monitor changes in
+    // an existing window are a separate lifecycle check.
+    await page.setViewportSize(viewport);
+    await page.reload();
+    await waitFor("capture_show");
+    await settled();
+    assert.ok(inBounds(await rectangle(".cap-hint"), viewport), "The initial hint must fit");
+    await page.mouse.move(viewport.width - 20, viewport.height - 21);
+    await page.mouse.down();
+    await page.mouse.move(viewport.width - 2, viewport.height - 3, { steps: 3 });
+    await page.mouse.up();
+    await settled();
+    const bar = await rectangle(".cap-bar");
+    const label = await rectangle(".cap-size");
+    assert.ok(inBounds(label, viewport) && separate(label, bar), JSON.stringify({ viewport, label, bar }));
+    assert.ok(inBounds(await rectangle('[title="Отмена (Esc)"]'), viewport));
+    await picker.click();
+    await filter.waitFor();
+    await settled();
+    const panel = await rectangle(".cap-papka");
+    assert.ok(inBounds(panel, viewport) && separate(panel, bar), "Project panel must fit without covering toolbar");
+    await filter.press("Escape");
+    await page.evaluate(() => { window.failSave = true; });
+    await page.getByRole("button", { name: "Готово" }).click();
+    await page.getByText(/Нет места на диске/).waitFor();
+    const alert = await rectangle(".cap-status");
+    assert.ok(inBounds(alert, viewport) && separate(alert, bar), JSON.stringify({ viewport, alert, bar }));
+    await page.evaluate(() => { window.failSave = false; });
+    await page.keyboard.press("Escape");
+  }
+  console.log("Layout: size, toolbar, project panel and errors fit at right/bottom edge and on narrow screens");
   assert.deepEqual(errors, []);
 }
 

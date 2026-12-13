@@ -34,7 +34,10 @@ html.is-capture #root {
   background: rgba(17, 17, 19, 0.92);
   color: var(--text);
   font-size: 13px;
-  white-space: nowrap;
+  width: max-content;
+  max-width: min(560px, calc(100% - 16px));
+  text-align: center;
+  overflow-wrap: anywhere;
   pointer-events: none;
 }
 
@@ -44,6 +47,11 @@ html.is-capture #root {
 
 .cap-status {
   bottom: 48px;
+}
+
+.cap-status.at-top {
+  top: 48px;
+  bottom: auto;
 }
 
 .cap-status.error {
@@ -56,9 +64,6 @@ html.is-capture #root {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  width: max-content;
-  max-width: calc(100% - 36px);
-  white-space: normal;
   pointer-events: auto;
   cursor: default;
 }
@@ -151,6 +156,9 @@ html.is-capture #root {
 /* One bar like the editor's: tools, colour, width or font, undo, actions. */
 .cap-bar {
   position: absolute;
+  /* Width depends on content and viewport, never on the measured left
+     offset fed back by layout. Otherwise a right-aligned bar can oscillate. */
+  width: max-content;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -162,6 +170,14 @@ html.is-capture #root {
   box-shadow: inset 0 0 0 1px var(--line);
   cursor: default;
   white-space: nowrap;
+}
+
+.cap-papka {
+  max-width: calc(100% - 16px);
+}
+
+.cap-bar .ed-group {
+  flex-wrap: wrap;
 }
 
 .cap-bar,
