@@ -251,6 +251,36 @@ async function checkTranslation(page) {
   console.log("Translation: clipboard errors stay visible, retain the result and clear on successful retry");
 }
 
+async function checkFiles(page) {
+  await page.goto("https://notch.test/index.html");
+  await page.getByRole("button", { name: "Файлы", exact: true }).waitFor();
+  await page.evaluate(() => window.testEvent("files", [
+    { id: 1, name: "Кадр", path: "test/synthetic.png", size: 1, addedAt: 1, isDir: false, missing: false },
+  ]));
+  await page.getByRole("button", { name: /Файлы/ }).first().click();
+  const file = page.locator(".file").first();
+  const pointer = (type, id, x, buttons) => file.dispatchEvent(type, {
+    pointerId: id, button: 0, buttons, clientX: x, clientY: 50,
+  });
+  const transfers = () => page.evaluate(() => window.calls.filter((c) => ["files_open", "plugin:drag|start_drag"].includes(c)));
+  await pointer("pointerdown", 1, 20, 1);
+  await pointer("pointercancel", 1, 20, 0);
+  await pointer("pointerup", 1, 20, 0);
+  await pointer("pointerdown", 2, 20, 1);
+  await pointer("pointercancel", 2, 20, 0);
+  await pointer("pointermove", 2, 60, 0);
+  await pointer("pointerdown", 3, 20, 1);
+  await pointer("pointermove", 4, 60, 1);
+  await pointer("pointermove", 3, 60, 0);
+  assert.deepEqual(await transfers(), [], "An interrupted press opened or started dragging a file");
+  await file.click();
+  await pointer("pointerdown", 5, 20, 1);
+  await pointer("pointermove", 5, 60, 1);
+  await pointer("pointerup", 5, 60, 0);
+  assert.deepEqual(await transfers(), ["files_open", "plugin:drag|start_drag"]);
+  console.log("Files: cancelled and unrelated pointers ignored, regular click and drag dispatched once");
+}
+
 async function checkShelf(page) {
   await page.setViewportSize({ width: 720, height: 480 });
   await page.goto("https://notch.test/index.html");
@@ -720,6 +750,11 @@ async function check(browser) {
               throw "Текст распознан, но не скопирован в буфер. Повторите «" + label + "».";
             }
             return;
+          case "files_refresh":
+          case "files_open":
+          case "set_dragging":
+          case "plugin:drag|start_drag":
+            return;
           case "shelf_remove":
             throw "Не удалось удалить снимок";
           case "shelf_clear":
@@ -784,6 +819,7 @@ async function check(browser) {
   await checkStartup(page);
   await checkHistory(page);
   await checkTranslation(page);
+  await checkFiles(page);
   await checkShelf(page);
   await checkEditor(page);
   await page.setViewportSize({ width: 1280, height: 720 });

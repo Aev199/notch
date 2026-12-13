@@ -35,7 +35,7 @@ function folder(path: string): string {
 export function Files({ entries, dropping, icon, onError, onNotice }: Props) {
   // The file being sent to a Papka project (as a link).
   const [sending, setSending] = useState<FileEntry | null>(null);
-  const press = useRef<{ entry: FileEntry; x: number; y: number } | null>(null);
+  const press = useRef<{ entry: FileEntry; pointer: number; x: number; y: number } | null>(null);
 
   // Files may have been moved or deleted since the tab was last looked at.
   useEffect(() => void api.filesRefresh(), []);
@@ -53,26 +53,36 @@ export function Files({ entries, dropping, icon, onError, onNotice }: Props) {
   };
 
   const onPointerDown = (e: ReactPointerEvent, entry: FileEntry) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
-    press.current = { entry, x: e.clientX, y: e.clientY };
+    if (press.current || e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+    press.current = { entry, pointer: e.pointerId, x: e.clientX, y: e.clientY };
+  };
+
+  const cancelPress = (e: ReactPointerEvent) => {
+    if (press.current?.pointer === e.pointerId) press.current = null;
   };
 
   const onPointerMove = (e: ReactPointerEvent) => {
     const p = press.current;
-    if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) < DRAG_THRESHOLD) return;
+    if (!p || p.pointer !== e.pointerId) return;
+    if (!(e.buttons & 1)) return cancelPress(e);
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < DRAG_THRESHOLD) return;
     press.current = null;
-    if (p.entry.missing) {
+    const file = entries.find((entry) => entry.id === p.entry.id && entry.path === p.entry.path);
+    if (!file || file.missing) {
       onError("файла больше нет на этом месте");
       return;
     }
     void dragOut([p.entry.path]);
   };
 
-  const onPointerUp = (entry: FileEntry) => {
+  const onPointerUp = (e: ReactPointerEvent, entry: FileEntry) => {
     const p = press.current;
+    if (!p || p.pointer !== e.pointerId) return;
     press.current = null;
     // A plain click opens the file.
-    if (p?.entry.id === entry.id) void api.filesOpen(entry.id).catch((e) => onError(errorText(e)));
+    if (e.button === 0 && p.entry.id === entry.id && p.entry.path === entry.path) {
+      void api.filesOpen(entry.id).catch((e) => onError(errorText(e)));
+    }
   };
 
   const placeholder = (
@@ -101,7 +111,7 @@ export function Files({ entries, dropping, icon, onError, onNotice }: Props) {
   const present = entries.filter((e) => !e.missing);
 
   return (
-    <div className="files-wrap" onPointerMove={onPointerMove} onPointerLeave={() => (press.current = null)}>
+    <div className="files-wrap" onPointerMove={onPointerMove} onPointerLeave={cancelPress} onPointerCancel={cancelPress} onPointerUp={cancelPress}>
       {present.length > 1 && (
         <div className="files-bar">
           <span className="dim">{present.length} шт.</span>
@@ -129,7 +139,7 @@ export function Files({ entries, dropping, icon, onError, onNotice }: Props) {
             tabIndex={-1}
             title={`${entry.path}\nКлик — открыть, потянуть — вытащить в другое окно`}
             onPointerDown={(e) => onPointerDown(e, entry)}
-            onPointerUp={() => onPointerUp(entry)}
+            onPointerUp={(e) => onPointerUp(e, entry)}
           >
             <span className={`file-badge${entry.isDir ? " dir" : ""}`}>{entry.isDir ? <FolderIcon width={14} height={14} /> : extension(entry)}</span>
             <span className="file-main">
