@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const REGISTRY_FILE: &str = "projects.json";
@@ -121,12 +122,12 @@ pub fn slug(caption: &str) -> String {
     short.trim_end_matches(['.', ' ']).to_string()
 }
 
-fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| {
+fn write_picture(path: &Path, data: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("png.tmp");
+    let mut file = fs::File::create_new(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let written = file.write_all(data);
+    drop(file);
+    written.and_then(|_| fs::rename(&tmp, path)).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
     })
@@ -156,31 +157,17 @@ pub fn send(
     // Names start with a sortable stamp; a second entry in the same second
     // gets " (2)".
     let base = format!("{} {name}", now.format("%Y%m%d-%H%M%S"));
-    let stem = (1..1000)
-        .map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") })
-        .find(|stem| {
-            !project.inbox.join(format!("{stem}.json")).exists() && !project.inbox.join(format!("{stem}.png")).exists()
-        })
-        .ok_or("слишком много записей с одним именем")?;
-    let image = match &payload {
-        Payload::Image(png) => {
-            let file = format!("{stem}.png");
-            write_atomic(&project.inbox.join(&file), png)?;
-            Some(file)
-        }
-        _ => None,
-    };
     let text = match &payload {
         Payload::Text(text) => Some(if text.len() > MAX_TEXT { &text[..text.floor_char_boundary(MAX_TEXT)] } else { text }),
         _ => None,
     };
-    let sidecar = Sidecar {
+    let mut sidecar = Sidecar {
         format: FORMAT,
         kind,
         created: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         caption: &caption,
         text,
-        image,
+        image: None,
         file: match &payload {
             Payload::File(path) => Some(path),
             _ => None,
@@ -188,10 +175,51 @@ pub fn send(
         source,
         project: &project.id,
     };
-    let json = serde_json::to_string_pretty(&sidecar).map_err(|e| e.to_string())?;
-    let path = project.inbox.join(format!("{stem}.json"));
-    write_atomic(&path, json.as_bytes())?;
-    Ok(path)
+    // The staged sidecar is also our exclusive reservation for this name.
+    // Write it before the PNG, publish it last: Papka only scans *.json.
+    for n in 1..1000 {
+        let stem = if n == 1 { base.clone() } else { format!("{base} ({n})") };
+        let path = project.inbox.join(format!("{stem}.json"));
+        let picture = path.with_extension("png");
+        let tmp = path.with_extension("json.tmp");
+        if path.exists() || picture.exists() {
+            continue;
+        }
+        let mut staged = match fs::File::create_new(&tmp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && !tmp.is_dir() => continue,
+            Err(e) => return Err(format!("{}: {e}", tmp.display())),
+        };
+        // A concurrent sender may have finished between the lookup and
+        // our reservation. Leave its entry (and any pending PNG) alone.
+        if path.exists() || picture.exists() || picture.with_extension("png.tmp").exists() {
+            drop(staged);
+            let _ = fs::remove_file(&tmp);
+            continue;
+        }
+        let result = (|| {
+            if let Payload::Image(_) = &payload {
+                sidecar.image = Some(format!("{stem}.png"));
+            }
+            let json = serde_json::to_vec_pretty(&sidecar).map_err(|e| e.to_string())?;
+            staged.write_all(&json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+            drop(staged);
+            if let Payload::Image(png) = &payload {
+                write_picture(&picture, png)?;
+            }
+            fs::rename(&tmp, &path).map_err(|e| {
+                if sidecar.image.is_some() {
+                    let _ = fs::remove_file(&picture);
+                }
+                format!("{}: {e}", path.display())
+            })
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        return result.map(|()| path);
+    }
+    Err("слишком много записей с одним именем".into())
 }
 
 /// The local time with its offset, as `send` wants it.
@@ -211,7 +239,7 @@ pub fn last_project(data_dir: &Path) -> Option<String> {
 
 pub fn remember_project(data_dir: &Path, id: &str) {
     let json = serde_json::json!({ "last": id }).to_string();
-    let _ = write_atomic(&data_dir.join(LAST_FILE), json.as_bytes());
+    let _ = crate::settings::write_atomic(&data_dir.join(LAST_FILE), json.as_bytes());
 }
 
 #[cfg(test)]
@@ -296,6 +324,60 @@ mod tests {
         assert_eq!(fs::read(project.inbox.join("20261117-143205 Сверить привязку С-18.png")).unwrap(), b"\x89PNG");
         let leftovers = fs::read_dir(&project.inbox).unwrap().filter(|e| e.as_ref().unwrap().path().to_string_lossy().ends_with(".tmp")).count();
         assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn failed_sidecar_does_not_leave_the_image_behind() {
+        let base = dir("blocked-sidecar");
+        let project = Project { id: "p".into(), name: "Тест".into(), root: None, inbox: base.clone() };
+        let now = at("2026-11-17T14:32:05+03:00");
+        let blocked = base.join("20261117-143205 Снимок.json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert!(send(&project, Payload::Image(b"frame"), "", &Source::default(), now).is_err());
+        assert!(blocked.is_dir());
+        assert!(!base.join("20261117-143205 Снимок.png").exists());
+        fs::remove_dir(&blocked).unwrap();
+        let retry = send(&project, Payload::Image(b"frame"), "", &Source::default(), now).unwrap();
+        assert_eq!(retry, base.join("20261117-143205 Снимок.json"));
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 2);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_senders_do_not_overwrite_a_reserved_name() {
+        let base = dir("reserved");
+        let project = Project { id: "p".into(), name: "Тест".into(), root: None, inbox: base.clone() };
+        let now = at("2026-11-17T14:32:05+03:00");
+        let reserved = base.join("20261117-143205 Снимок.json.tmp");
+        fs::write(&reserved, b"other").unwrap();
+        let sent = send(&project, Payload::Image(b"ours"), "", &Source::default(), now).unwrap();
+        assert_eq!(sent, base.join("20261117-143205 Снимок (2).json"));
+        assert_eq!(fs::read(reserved).unwrap(), b"other");
+        assert_eq!(fs::read(sent.with_extension("png")).unwrap(), b"ours");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_entries_keep_matching_captions_and_pixels() {
+        let base = dir("parallel-send");
+        let project = Project { id: "p".into(), name: "Тест".into(), root: None, inbox: base.clone() };
+        let now = at("2026-11-17T14:32:05+03:00");
+        let ready = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            for n in 0..6 {
+                let (project, ready) = (&project, &ready);
+                scope.spawn(move || {
+                    let source = Source { app: n.to_string(), ..Default::default() };
+                    ready.wait();
+                    let path = send(project, Payload::Image(&[n]), "Кадр", &source, now).unwrap();
+                    let entry: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+                    assert_eq!(entry["source"]["app"], source.app);
+                    assert_eq!(fs::read(project.inbox.join(entry["image"].as_str().unwrap())).unwrap(), [n]);
+                });
+            }
+        });
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 12);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
