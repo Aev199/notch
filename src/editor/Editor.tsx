@@ -85,6 +85,11 @@ export function Editor({ initialId }: { initialId: string }) {
   const [status, setStatus] = useState<{ message: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
+  // History snapshots are immutable. Only retry the clipboard for the
+  // revision saved on the shelf; editing the picture needs a fresh save.
+  const [partial, setPartial] = useState<{ shapes: Shape[]; id: string; copied?: boolean } | null>(null);
+  const retryId = partial?.shapes === shapes ? partial.id : null;
+  const needsCopy = retryId && !partial?.copied;
   // Side panel: text found on the picture and its translation.
   const [panel, setPanel] = useState(false);
   const [ocrText, setOcrText] = useState("");
@@ -149,6 +154,7 @@ export function Editor({ initialId }: { initialId: string }) {
       setSelected(null);
       setText(null);
       setId(shotId);
+      setPartial(null);
       setStatus(null);
       setOcrText("");
       setZoom(1);
@@ -421,12 +427,27 @@ export function Editor({ initialId }: { initialId: string }) {
     writing.current = true;
     setBusy(true);
     try {
-      const png = await exportPng();
-      if (!isCurrent()) return;
-      await invoke("editor_result", png, { headers: { "x-notch-action": action, "x-notch-source": id } });
+      if (action === "save" && retryId) {
+        await api.shelfCopy(retryId);
+      } else {
+        const png = await exportPng();
+        if (!isCurrent()) return;
+        const saved = await invoke<string | null>("editor_result", png, {
+          headers: { "x-notch-action": action, "x-notch-source": id },
+        });
+        if (!isCurrent()) return;
+        if (saved) {
+          setPartial({ shapes, id: saved });
+          setStatus(null);
+          return;
+        }
+      }
       if (!isCurrent()) return;
       if (action === "save") await getCurrentWindow().close();
-      else flash("Скопировано в буфер");
+      else {
+        if (retryId) setPartial({ shapes, id: retryId, copied: true });
+        flash("Скопировано в буфер");
+      }
     } catch (e) {
       if (isCurrent()) failure(e);
     } finally {
@@ -699,6 +720,7 @@ export function Editor({ initialId }: { initialId: string }) {
         }
       : null;
   const cropBox = base ? cropOf(segment, base.width, base.height) : null;
+  const notice = status ?? (needsCopy ? { message: "Снимок на полке, но не в буфере обмена.", error: true } : null);
 
   return (
     <div className="editor">
@@ -773,9 +795,9 @@ export function Editor({ initialId }: { initialId: string }) {
           </button>
         </div>
         <span className="push" />
-        {status && (
-          <span className={status.error ? "ed-status error" : "ed-status"} role={status.error ? "alert" : "status"} title={status.message}>
-            {status.message}
+        {notice && (
+          <span className={notice.error ? "ed-status error" : "ed-status"} role={notice.error ? "alert" : "status"} title={notice.message}>
+            {notice.message}
           </span>
         )}
         {cropBox && base && (cropBox.w !== base.width || cropBox.h !== base.height) && (
@@ -793,9 +815,9 @@ export function Editor({ initialId }: { initialId: string }) {
           className="btn primary"
           disabled={busy || !img}
           onClick={() => void output("save")}
-          title="На полку и в буфер (Ctrl+S). Без сохранения окно просто закрывается."
+          title={needsCopy ? "Снимок на полке. Повторить копирование и закрыть (Ctrl+S)" : "На полку и в буфер (Ctrl+S). Без сохранения окно просто закрывается."}
         >
-          Сохранить
+          {needsCopy ? "Повторить копирование" : "Сохранить"}
         </button>
       </header>
       <div className="ed-body">

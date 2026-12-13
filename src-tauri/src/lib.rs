@@ -314,9 +314,9 @@ fn bring_to_front(window: &tauri::WebviewWindow) {
 
 /// The editor's result arrives as raw PNG bytes. Header `x-notch-action`:
 /// `save` puts it on the shelf (next to the original, in its group) and on
-/// the clipboard; `copy` only puts it on the clipboard. Only the capture
-/// window (empty source) gets a shelf ID on partial success: it can retry
-/// shelf_copy without saving a second time. The editor keeps its old errors.
+/// the clipboard; `copy` only puts it on the clipboard. When saving succeeds
+/// but the clipboard is unavailable, either window can retry shelf_copy with
+/// the returned ID without writing another PNG or replacing the shelf item.
 #[tauri::command]
 async fn editor_result(request: tauri::ipc::Request<'_>, app: AppHandle, state: State<'_, Shared>) -> Result<Option<String>, String> {
     let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
@@ -325,7 +325,7 @@ async fn editor_result(request: tauri::ipc::Request<'_>, app: AppHandle, state: 
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let (encoded, rgba) = notch_core::shelf::encode_png_rgba(png)?;
     let (w, h) = (encoded.width, encoded.height);
-    let mut captured_id = None;
+    let mut saved_id = None;
     if header("x-notch-action") == "save" {
         let source = header("x-notch-source");
         let mut shelf = lock(&state.shelf);
@@ -338,13 +338,13 @@ async fn editor_result(request: tauri::ipc::Request<'_>, app: AppHandle, state: 
         state::emit_shelf(&app);
         // From the capture window: the notch takes the picture visibly (the
         // strip wakes, the counter flashes), as for a copied screenshot.
+        saved_id = Some(item.id);
         if source.is_empty() {
-            captured_id = Some(item.id);
             state::poke(&app);
             let _ = app.emit("captured", "shelf");
         }
     }
-    match (clip::write_image(&state, w, h, rgba), captured_id) {
+    match (clip::write_image(&state, w, h, rgba), saved_id) {
         (Ok(()), _) => Ok(None),
         (Err(_), Some(id)) => Ok(Some(id)),
         (Err(e), None) => Err(e),

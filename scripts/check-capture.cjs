@@ -377,6 +377,46 @@ async function checkEditor(page) {
   await page.waitForFunction(() => window.saved.length);
   assert.deepEqual(await sizes(), [[240, 180]]);
   console.log("Editor: late load, save and OCR cannot replace, close or translate the new shot");
+
+  await open();
+  await page.evaluate(() => { window.failCopy = true; window.retried = []; });
+  await page.keyboard.press("Control+s");
+  await page.waitForFunction(() => window.saved.length);
+  await settle();
+  assert.equal(await page.evaluate(() => window.calls.includes("plugin:window|close")), false, "Editor closed on partial success");
+  await page.getByRole("alert").filter({ hasText: /на полке/ }).waitFor();
+  await page.keyboard.press("Control+s");
+  await page.waitForFunction(() => window.retried.length === 1);
+  assert.equal(await page.evaluate(() => window.calls.includes("plugin:window|close")), false);
+  await page.evaluate(() => { window.failCopy = false; });
+  await page.keyboard.press("Control+s");
+  await page.waitForFunction(() => window.calls.includes("plugin:window|close"));
+  assert.deepEqual(await sizes(), [[320, 180]]);
+  assert.deepEqual(await page.evaluate(() => window.retried), ["shot-123", "shot-123"]);
+
+  await open();
+  await page.evaluate(() => { window.failCopy = true; window.retried = []; });
+  await page.keyboard.press("Control+s");
+  await page.getByRole("alert").filter({ hasText: /на полке/ }).waitFor();
+  await rotate.click();
+  await page.waitForFunction(() => document.querySelector(".ed-canvas").width === 180);
+  await page.evaluate(() => { window.failCopy = false; });
+  await page.keyboard.press("Control+s");
+  await page.waitForFunction(() => window.calls.includes("plugin:window|close"));
+  assert.deepEqual(await sizes(), [[320, 180], [180, 320]]);
+  assert.deepEqual(await page.evaluate(() => window.retried), []);
+  await open();
+  await page.evaluate(() => { window.failCopy = true; window.retried = []; });
+  await page.keyboard.press("Control+s");
+  await page.getByRole("alert").filter({ hasText: /на полке/ }).waitFor();
+  await page.evaluate(() => { window.failCopy = false; });
+  await copy.click();
+  await page.getByText("Скопировано в буфер").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Повторить копирование" }).count(), 0);
+  await page.keyboard.press("Control+s");
+  await page.waitForFunction(() => window.calls.includes("plugin:window|close"));
+  assert.deepEqual(await page.evaluate(() => window.retried), ["shot-123"]);
+  console.log("Editor save: retry clipboard only for the same revision, export changed picture normally");
 }
 
 async function check(browser) {
@@ -517,6 +557,7 @@ async function check(browser) {
             if (window.slowOutput) await new Promise((done) => { window.finishOutput = done; });
             if (window.failSave && location.search.includes("editor=")) throw "Ошибка записи: " + "а".repeat(200);
             if (window.failSave) throw "Нет места на диске: " + "очень-длинное-имя-".repeat(4);
+            if (window.failCopy && options.headers["x-notch-action"] === "copy") throw "Буфер занят";
             return window.failCopy ? "shot-123" : null;
           }
           default:
