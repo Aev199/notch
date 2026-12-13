@@ -28,13 +28,15 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
   const sending = useRef(false);
 
   useEffect(() => {
+    // Own Escape from the start. A delayed registry must not steal focus
+    // back from another control after the user has moved on.
+    captionField.current?.focus();
     api
       .papkaProjects()
       .then((list) => {
         setProjects(list.projects);
         setActive(list.active ?? null);
         setChosen(initialProject(list.projects, list.last, list.active));
-        captionField.current?.focus();
       })
       .catch((e) => setError(errorText(e)));
   }, []);

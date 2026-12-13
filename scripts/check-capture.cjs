@@ -294,6 +294,30 @@ async function checkShelf(page) {
   await supply([["a"], ["b"]]);
   const tile = page.locator(".tile[data-drop=a]");
   await tile.hover();
+  await page.evaluate(() => { window.holdProjects = true; });
+  await tile.getByTitle("В проект Papka…").click();
+  await page.waitForFunction(() => window.finishProjects);
+  const caption = page.getByRole("textbox", { name: "Подпись записи" });
+  const owned = await caption.evaluate((el) => document.activeElement === el);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { window.holdProjects = false; window.finishProjects(); });
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.deepEqual([owned, await page.locator(".papka-send").count(), await page.evaluate(() => window.calls.includes("close_island"))],
+    [true, 0, false], "Escape must dismiss only the picker while projects load");
+  await page.evaluate(() => { window.holdProjects = true; window.finishProjects = null; });
+  await tile.hover();
+  await tile.getByTitle("В проект Papka…").click();
+  await page.waitForFunction(() => window.finishProjects);
+  await caption.fill("Моя подпись");
+  const close = page.getByRole("button", { name: "Закрыть", exact: true });
+  await close.focus();
+  await page.evaluate(() => { window.holdProjects = false; window.finishProjects(); });
+  await page.locator(".papka-project.active").waitFor();
+  assert.equal(await close.evaluate((el) => document.activeElement === el), true, "Late load stole control focus");
+  assert.equal(await caption.inputValue(), "Моя подпись");
+  await close.press("Enter");
+  console.log("Project picker: caption focused on entry, Escape during loading and late responses respect focus");
+  await tile.hover();
   const transitions = () => page.evaluate(() => window.calls.filter((cmd) => ["open_editor", "shelf_group"].includes(cmd)));
   await tile.dispatchEvent("pointerdown", { button: 0, buttons: 1, pointerId: 7 });
   await tile.dispatchEvent("pointerup", { button: 0, pointerId: 8 });
@@ -761,7 +785,10 @@ async function check(browser) {
             new Uint8Array(raw, 8, 4).set([++frame, 12, 32, 255]);
             return raw;
           }
+          case "close_island":
+            return;
           case "papka_projects":
+            if (window.holdProjects) await new Promise((done) => { window.finishProjects = done; });
             if (window.longList) return {
               projects: Array.from({ length: 30 }, (_, n) => ({ id: "p" + n, name: "Проект " + n, inbox: n + "/_Входящие" })),
               active: "p29", last: null,
