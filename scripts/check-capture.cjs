@@ -285,6 +285,30 @@ async function checkEditor(page) {
   await page.waitForFunction(() => window.calls.includes("plugin:window|close"));
   assert.deepEqual(await sizes(), [[120, 90], [120, 90]]);
   console.log("Editor: no output mid-crop; export once at 120×90; cancellation keeps the prior crop");
+
+  await open();
+  await page.getByTitle("Распознать и перевести").click();
+  await page.waitForFunction(() => window.ocr);
+  await page.evaluate(() => window.ocr.resolve({ text: "Распознано" }));
+  await page.waitForFunction(() => window.pendingTranslation);
+  await page.evaluate(() => window.pendingTranslation.resolve({ text: "Recognized", from: "ru", to: "en", provider: "google" }));
+  const translation = page.locator(".ed-translation");
+  await translation.waitFor();
+  // A synthetic event exercises dispatch without touching the OS clipboard.
+  const textCopy = () => translation.evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", {
+    code: "KeyC", key: "c", ctrlKey: true, bubbles: true, cancelable: true,
+  })));
+  await translation.evaluate((el) => window.getSelection().selectAllChildren(el));
+  assert.equal(await textCopy(), true, "Editor intercepted Ctrl+C on selected translation text");
+  await translation.evaluate(() => window.getSelection().removeAllRanges());
+  assert.equal(await textCopy(), false);
+  await page.waitForFunction(() => window.saved.length);
+  assert.deepEqual(await sizes(), [[320, 180]]);
+  const rotate = page.getByTitle("Повернуть вправо");
+  await rotate.press("Space");
+  assert.equal(await rotate.evaluate((el) => getComputedStyle(el).outlineWidth), "2px");
+  await page.waitForFunction(() => document.querySelector(".ed-canvas").width === 180);
+  console.log("Editor keyboard: selected text keeps Ctrl+C, unfocused copy exports, Space activates a button");
 }
 
 async function check(browser) {

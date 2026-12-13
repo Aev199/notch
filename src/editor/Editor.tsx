@@ -568,8 +568,12 @@ export function Editor({ initialId }: { initialId: string }) {
         return;
       }
       // Text fields (annotation text, recognised text) handle their own keys.
-      if (text || (e.target as HTMLElement).matches?.("textarea, input")) return;
+      if (text || (e.target as HTMLElement).matches?.("textarea, input, select")) return;
+      // Copying selected OCR/translation text must not put the entire
+      // screenshot on the clipboard. Space activates a focused button.
+      if (ctrl && e.code === "KeyC" && window.getSelection()?.toString()) return;
       if (e.code === "Space") {
+        if (e.target instanceof HTMLButtonElement) return;
         e.preventDefault();
         setSpaceDown(true);
         return;
