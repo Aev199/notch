@@ -35,6 +35,7 @@ pub struct App {
     /// The last effective registration result, not a saved preference.
     pub hotkey_issue: Mutex<Option<String>>,
     pub texts: Mutex<TextHistory>,
+    history_write: Mutex<()>,
     pub shelf: Mutex<Shelf>,
     /// Files dropped on the notch (paths only).
     pub files: Mutex<FileShelf>,
@@ -87,6 +88,7 @@ impl App {
             settings: Mutex::new(settings),
             hotkey_issue: Mutex::new(None),
             texts: Mutex::new(texts),
+            history_write: Mutex::new(()),
             shelf: Mutex::new(shelf),
             hover: Mutex::new(HoverMachine::new(Timing::default())),
             expanded_size: Mutex::new((EXPANDED_W, EXPANDED_H)),
@@ -111,6 +113,9 @@ impl App {
     /// Saves pinned entries (always) and the whole text history (only if the
     /// user asked for it; otherwise no history file is left behind).
     pub fn persist_texts(&self) {
+        // Serialize before taking the snapshot. An older clipboard event
+        // must not put the history file back after the user opted out.
+        let _writing = lock(&self.history_write);
         let persist_all = lock(&self.settings).persist_text_history;
         let (pinned, all): (Vec<TextEntry>, Vec<TextEntry>) = {
             let texts = lock(&self.texts);
