@@ -108,14 +108,23 @@ export function Shelf({ items, onError, onNotice }: Props) {
 
   const onPointerDown = (e: ReactPointerEvent, tile: Tile) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+    if (press.current && press.current.pointer !== e.pointerId) return;
     press.current = { tile, x: e.clientX, y: e.clientY, pointer: e.pointerId };
+  };
+
+  const cancelPress = (e: ReactPointerEvent) => {
+    if (press.current?.pointer !== e.pointerId) return;
+    press.current = null;
+    setDragState(null);
   };
 
   const onPointerMove = (e: ReactPointerEvent) => {
     const p = press.current;
+    if (!p || p.pointer !== e.pointerId) return;
+    if (!(e.buttons & 1)) return cancelPress(e);
     const d = dragRef.current;
     if (!d) {
-      if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) < DRAG_THRESHOLD) return;
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < DRAG_THRESHOLD) return;
       root.current?.setPointerCapture(p.pointer);
       setDragState(dragOf(p.tile, e.clientX, e.clientY));
       return;
@@ -133,14 +142,17 @@ export function Shelf({ items, onError, onNotice }: Props) {
     setDragState({ ...d, x: e.clientX, y: e.clientY, over });
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: ReactPointerEvent) => {
     const d = dragRef.current;
     const p = press.current;
+    if (!p || p.pointer !== e.pointerId) return;
+    if (e.button !== 0) return cancelPress(e);
     press.current = null;
     if (!d) {
       // A plain click opens a group, or the screenshot in the editor.
-      if (p?.tile.kind === "group") setOpenGroup(p.tile.key);
-      else if (p?.tile.kind === "shot") void api.openEditor(p.tile.key).catch((e) => onError(errorText(e)));
+      if ((e.target as Element).closest<HTMLElement>("[data-drop]")?.dataset.drop !== p.tile.key) return;
+      if (p.tile.kind === "group") setOpenGroup(p.tile.key);
+      else void api.openEditor(p.tile.key).catch((e) => onError(errorText(e)));
       return;
     }
     setDragState(null);
@@ -186,10 +198,9 @@ export function Shelf({ items, onError, onNotice }: Props) {
       className={`shelf-wrap${drag ? " dragging" : ""}`}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={() => {
-        press.current = null;
-        setDragState(null);
-      }}
+      onPointerCancel={cancelPress}
+      onLostPointerCapture={(e) => { if (e.target === e.currentTarget) cancelPress(e); }}
+      onPointerLeave={(e) => { if (!dragRef.current) cancelPress(e); }}
     >
       {openGroup && (
         <div className="group-bar">

@@ -294,6 +294,29 @@ async function checkShelf(page) {
   await supply([["a"], ["b"]]);
   const tile = page.locator(".tile[data-drop=a]");
   await tile.hover();
+  const transitions = () => page.evaluate(() => window.calls.filter((cmd) => ["open_editor", "shelf_group"].includes(cmd)));
+  await tile.dispatchEvent("pointerdown", { button: 0, buttons: 1, pointerId: 7 });
+  await tile.dispatchEvent("pointerup", { button: 0, pointerId: 8 });
+  await tile.dispatchEvent("pointercancel", { pointerId: 7 });
+  const other = page.locator(".tile[data-drop=b]");
+  const placeOver = async () => {
+    await tile.hover();
+    const next = await other.boundingBox();
+    await page.mouse.down();
+    await page.mouse.move(next.x + next.width / 2, next.y + next.height / 2, { steps: 8 });
+    await page.locator(".tile.drop-hot").waitFor();
+  };
+  await placeOver();
+  await page.locator(".shelf-wrap").dispatchEvent("lostpointercapture", { pointerId: await page.evaluate(() => window.pointer) });
+  await page.mouse.up();
+  assert.deepEqual(await transitions(), [], "Unrelated pointer opened the editor or lost drag grouped items");
+  assert.equal(await page.locator(".drag-ghost").count(), 0);
+  await tile.click();
+  await placeOver();
+  await page.mouse.up();
+  assert.deepEqual(await transitions(), ["open_editor", "shelf_group"]);
+  console.log("Shelf: lost capture clears the drag ghost, only a completed drag groups pictures");
+  await tile.hover();
   await page.evaluate(() => { window.retried = []; window.longCopyError = true; });
   await tile.getByTitle("Копировать").click();
   const toast = page.locator(".toast");
@@ -754,6 +777,9 @@ async function check(browser) {
           case "files_open":
           case "set_dragging":
           case "plugin:drag|start_drag":
+            return;
+          case "open_editor":
+          case "shelf_group":
             return;
           case "shelf_remove":
             throw "Не удалось удалить снимок";
