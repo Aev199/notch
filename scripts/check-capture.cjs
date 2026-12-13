@@ -249,6 +249,26 @@ async function checkTranslation(page) {
   assert.equal(await warning.count(), 0);
   assert.deepEqual(await page.evaluate(() => window.transfers.at(-1)), ["copy_text", "Five"]);
   console.log("Translation: clipboard errors stay visible, retain the result and clear on successful retry");
+
+  await page.goto("https://notch.test/index.html");
+  await page.getByRole("button", { name: "Перевод", exact: true }).click();
+  await field.fill("Личный черновик");
+  await page.getByRole("button", { name: "Полка", exact: true }).click();
+  await field.waitFor({ state: "detached" });
+  const requests = () => page.evaluate(() => window.calls.filter((c) => c === "translate").length);
+  assert.equal(await requests(), 0);
+  const hotkey = (text) => page.evaluate((text) => {
+    window.testEvent("translate-request", { text, focus: true });
+    window.testEvent("island", { mode: "open", tab: "translate", focus: true });
+  }, text);
+  await hotkey("");
+  await page.waitForFunction(() => document.activeElement === document.querySelector(".translate textarea"));
+  assert.equal(await field.inputValue(), "Личный черновик");
+  assert.equal(await requests(), 0, "Empty hotkey sent a previous draft for translation");
+  await hotkey("Новый запрос");
+  await page.waitForFunction(() => window.pendingTranslation?.text === "Новый запрос");
+  assert.equal(await requests(), 1);
+  console.log("Translation hotkey: empty input restores focus without submitting a previous draft");
 }
 
 async function checkFiles(page) {

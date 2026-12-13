@@ -77,8 +77,10 @@ export function Translate({ incoming, provider, providerName }: Props) {
     if (!incoming || incoming.seq === memory.handledSeq) return;
     memory.handledSeq = incoming.seq;
     clipboardRead.current++;
-    // An empty clipboard (hotkey) keeps whatever was in the field.
-    const text = incoming.text.trim() ? incoming.text : source;
+    // A private, empty or unavailable clipboard is only a focus request.
+    // Restore the draft without sending it to the translation provider.
+    const supplied = !!incoming.text.trim();
+    const text = supplied ? incoming.text : source;
     if (text !== source) setSource(text);
     if (incoming.focus) {
       const el = field.current;
@@ -89,7 +91,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
         el.select();
       }
     }
-    if (text !== source || !current) run(text);
+    if (supplied && (text !== source || !current)) run(text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming?.seq]);
 
