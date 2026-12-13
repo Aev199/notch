@@ -106,12 +106,14 @@ async fn offline_model(pair: String, part: String) -> Result<tauri::ipc::Respons
 }
 
 /// Puts text on the clipboard and moves it to the top of the history.
-fn put_text(text: &str, app: &AppHandle, state: &Shared) -> Result<(), String> {
+fn put_text(text: &str, app: &AppHandle, state: &Shared) -> Result<u32, String> {
     clip::write_text(state, text)?;
+    // Persistence may take time; remember the version before touching disk.
+    let sequence = win::clipboard_sequence();
     lock(&state.texts).push(text, state::now_ms());
     state.persist_texts();
     state::emit_texts(app);
-    Ok(())
+    Ok(sequence)
 }
 
 fn entry_text(id: u64, state: &Shared) -> Result<String, String> {
@@ -131,23 +133,21 @@ fn copy_entry(id: u64, close: bool, app: AppHandle, state: State<'_, Shared>) ->
 /// Pastes a history entry straight into the field the user was typing in.
 #[tauri::command]
 fn paste_entry(id: u64, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
-    put_text(&entry_text(id, &state)?, &app, &state)?;
-    state::paste_into_active(&app);
-    Ok(())
+    paste_text(entry_text(id, &state)?, app, state)
 }
 
 /// Pastes arbitrary text (a translation) into the active field.
 #[tauri::command]
 fn paste_text(text: String, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
-    put_text(&text, &app, &state)?;
-    state::paste_into_active(&app);
-    Ok(())
+    let target = state::paste_target(&state)?;
+    let sequence = put_text(&text, &app, &state)?;
+    state::paste_into_active(&app, target, sequence)
 }
 
 /// Copies arbitrary text (a translation) and records it in the history.
 #[tauri::command]
 fn copy_text(text: String, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
-    put_text(&text, &app, &state)
+    put_text(&text, &app, &state).map(|_| ())
 }
 
 #[tauri::command]

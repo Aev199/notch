@@ -248,11 +248,21 @@ pub fn end_input(app: &AppHandle, restore: bool) {
     let _ = app.emit("input-mode", false);
 }
 
-/// Closes the island and presses Ctrl+V in the window the user was working
-/// in. The caller has already put the text on the clipboard.
-pub fn paste_into_active(app: &AppHandle) {
-    let shared = app.state::<Shared>().inner().clone();
+/// Resolve the destination before writing to the clipboard or the history.
+pub fn paste_target(shared: &Shared) -> Result<isize, String> {
     let prev = shared.prev_foreground.load(Ordering::Relaxed);
+    notch_core::clipboard::paste_destination(shared.hwnd(), prev, win::foreground_window())
+        .ok_or_else(|| "Нет активного окна для вставки".into())
+}
+
+/// Close the island and paste only if the original destination and the
+/// clipboard are still current. Never redirect a delayed paste to a new app.
+pub fn paste_into_active(app: &AppHandle, target: isize, sequence: u32) -> Result<(), String> {
+    let shared = app.state::<Shared>().inner().clone();
+    if sequence == 0 || sequence != win::clipboard_sequence() || paste_target(&shared)? != target {
+        return Err("Окно или содержимое буфера изменилось. Вставка отменена.".into());
+    }
+    let restoring = shared.input_mode.load(Ordering::Relaxed);
     // Leaving input mode hands the foreground back to the previous window.
     end_input(app, true);
     if lock(&shared.hover).close(now_ms()).is_some() {
@@ -262,10 +272,23 @@ pub fn paste_into_active(app: &AppHandle) {
     std::thread::spawn(move || {
         // Let the clipboard settle and the target window take the focus back.
         std::thread::sleep(std::time::Duration::from_millis(90));
-        if win::foreground_window() == shared.hwnd() && prev != 0 {
-            win::force_foreground(prev);
+        if shared.input_mode.load(Ordering::Relaxed) || win::clipboard_sequence() != sequence {
+            return;
+        }
+        if restoring && win::foreground_window() == shared.hwnd() {
+            win::force_foreground(target);
             std::thread::sleep(std::time::Duration::from_millis(60));
         }
-        win::send_paste();
+        if !shared.input_mode.load(Ordering::Relaxed)
+            && notch_core::clipboard::paste_is_current(
+                target,
+                win::foreground_window(),
+                sequence,
+                win::clipboard_sequence(),
+            )
+        {
+            win::send_paste();
+        }
     });
+    Ok(())
 }

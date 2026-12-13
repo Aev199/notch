@@ -1,4 +1,4 @@
-//! Which clipboard contents count as a screenshot for the shelf.
+//! Clipboard read and paste guards; which images count as screenshots.
 //!
 //! Programs that copy their own objects (AutoCAD entities, Excel cells,
 //! Word/Visio drawings…) also put a rendered picture on the clipboard. That
@@ -20,6 +20,23 @@ pub fn read_public<T>(
     }
     let value = read()?;
     (public_revision() == Some(expected)).then_some(value)
+}
+
+/// A passive overlay leaves the destination in front. In input mode the
+/// island has borrowed the focus from the remembered window. If another
+/// program already took over, neither window is a safe target.
+pub fn paste_destination(island: isize, previous: isize, foreground: isize) -> Option<isize> {
+    if foreground == 0 {
+        return None;
+    }
+    let target = if foreground == island { previous } else { foreground };
+    (target != 0 && target != island && (previous == 0 || target == previous)).then_some(target)
+}
+
+/// Recheck after a delayed focus handoff. Missing focus or a missing
+/// clipboard sequence number must never match by accident.
+pub fn paste_is_current(target: isize, foreground: isize, written: u32, current: u32) -> bool {
+    target != 0 && target == foreground && written != 0 && written == current
 }
 
 /// Standard clipboard format ids that mean "a document object was copied".
@@ -144,6 +161,26 @@ mod tests {
             let result = read_public(7, || checks.next().unwrap(), || Some("synthetic"));
             assert_eq!(result, (current == Some(7)).then_some("synthetic"));
         }
+    }
+
+    #[test]
+    fn passive_and_focused_paste_require_one_unambiguous_destination() {
+        assert_eq!(paste_destination(0, 1, 0), None);
+        assert_eq!(paste_destination(9, 0, 1), Some(1));
+        assert_eq!(paste_destination(9, 1, 9), Some(1));
+        assert_eq!(paste_destination(9, 1, 1), Some(1));
+        for (previous, foreground) in [(1, 2), (1, 0), (0, 0), (0, 9), (9, 9)] {
+            assert_eq!(paste_destination(9, previous, foreground), None);
+        }
+    }
+
+    #[test]
+    fn paste_requires_the_same_window_and_clipboard_after_the_wait() {
+        assert!(paste_is_current(1, 1, 7, 7));
+        assert!(!paste_is_current(1, 2, 7, 7));
+        assert!(!paste_is_current(1, 1, 7, 8));
+        assert!(!paste_is_current(0, 0, 7, 7));
+        assert!(!paste_is_current(1, 1, 0, 0));
     }
 
     #[test]
