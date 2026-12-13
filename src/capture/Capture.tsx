@@ -50,6 +50,8 @@ export function Capture() {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  // Shelf write succeeded but the clipboard did not. Retry only the copy.
+  const [savedId, setSavedId] = useState<string | null>(null);
   // «В проект…» is open under the bar.
   const [papka, setPapka] = useState(false);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
@@ -105,6 +107,7 @@ export function Capture() {
       setTool("select");
       setText(null);
       setStatus(null);
+      setSavedId(null);
       setBusy(false);
       setDragging(false);
       setFlying(false);
@@ -216,7 +219,7 @@ export function Capture() {
   const inside = (b: Box, p: Pt) => p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h;
 
   const onPointerDown = (e: ReactPointerEvent) => {
-    if (e.button !== 0 || !img || busy || drag.current) return;
+    if (e.button !== 0 || !img || busy || savedId || drag.current) return;
     if (text) {
       commitText();
       return;
@@ -348,7 +351,7 @@ export function Capture() {
     setBusy(true);
     setStatus(null);
     try {
-      await job(() => seq === loadSeq.current && !closing.current);
+      await job(() => seq === loadSeq.current);
     } catch (e) {
       if (seq !== loadSeq.current) return;
       closing.current = false;
@@ -357,23 +360,39 @@ export function Capture() {
     }
   };
 
-  /** To the shelf and the clipboard. The window goes first: it is done. */
+  /** Never animate success or hide the only editable copy before the write. */
   const done = () =>
     run(async (current) => {
-      // Text still being typed belongs to the picture too.
+      if (savedId) {
+        closing.current = true;
+        await api.shelfCopy(savedId);
+        if (current()) await api.captureClose();
+        return;
+      }
       const typed = text && textMark(text.value, text.at, color, font);
       const out = picture(typed ? [...shapes, typed] : shapes);
       const png = await pngOf(out);
       if (!current()) return;
-      setText(null);
-      await flyToNotch(out);
-      if (!current()) return;
       closing.current = true;
-      await api.captureClose();
-      // A full-screen picture is tens of MB: not kept until the next capture.
-      out.remove();
-      // After the window is gone, so the notch is seen taking the picture.
-      await invoke("editor_result", png, { headers: { "x-notch-action": "save", "x-notch-source": "" } });
+      const pendingCopy = await invoke<string | null>("editor_result", png, {
+        headers: { "x-notch-action": "save", "x-notch-source": "" },
+      });
+      if (!current()) return;
+      setText(null);
+      if (pendingCopy) {
+        closing.current = false;
+        setSavedId(pendingCopy);
+        setBusy(false);
+        return;
+      }
+      // The shelf and clipboard are committed. A cancelled animation must
+      // not turn a successful save into an invitation to save again.
+      try {
+        await flyToNotch(out).catch(() => {});
+        if (current()) await api.captureClose();
+      } finally {
+        out.remove();
+      }
     });
 
   /** «В проект…»: the picture as «Готово» would make it, into a Papka
@@ -422,14 +441,14 @@ export function Capture() {
   };
 
   // ---- keyboard ----------------------------------------------------------
-  const keys = useRef({ done, cancel, undo, redoOne, img, tool, papka, busy });
-  keys.current = { done, cancel, undo, redoOne, img, tool, papka, busy };
+  const keys = useRef({ done, cancel, undo, redoOne, img, tool, papka, busy, savedId });
+  keys.current = { done, cancel, undo, redoOne, img, tool, papka, busy, savedId };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       // Until release, sel is still the previous region (or null = full
       // screen). Never let a shortcut export that instead of the live box.
-      if (drag.current && e.key !== "Escape") {
+      if ((drag.current || keys.current.busy) && e.key !== "Escape") {
         e.preventDefault();
         return;
       }
@@ -449,6 +468,7 @@ export function Capture() {
       if (target.closest?.("textarea, select, input") && !(e.key === "Escape" && target.matches('input[type="range"]'))) return;
       if (e.key === "Escape") cancel();
       else if (e.key === "Enter" || (ctrl && (e.code === "KeyC" || e.code === "KeyS"))) void done();
+      else if (keys.current.savedId) return;
       else if (ctrl && e.code === "KeyZ") (e.shiftKey ? redoOne : undo)();
       else if (ctrl && e.code === "KeyY") redoOne();
       else if (ctrl && e.code === "KeyA" && img) setSel({ x: 0, y: 0, w: img.width, h: img.height });
@@ -477,7 +497,7 @@ export function Capture() {
   const area = sel ? { x: sel.x / k, y: sel.y / k, w: sel.w / k, h: sel.h / k } : null;
   // The bar stays mounted while there is an area (it rises in once) and only
   // steps aside while dragging or flying.
-  const showBar = !!area;
+  const showBar = !!area && !savedId;
   const barAway = dragging || flying;
 
   useLayoutEffect(() => {
@@ -517,11 +537,11 @@ export function Capture() {
         <div ref={hole} className="cap-hole" />
       </div>
 
-      {!area && !dragging && img && !flying && (
+      {!area && !dragging && img && !flying && !savedId && (
         <div className="cap-hint">Выделите область · Enter — весь экран · Esc — отмена</div>
       )}
 
-      {area && !dragging && !flying && (
+      {area && !dragging && !flying && !savedId && (
         <div
           className={`cap-area${tool === "select" ? " movable" : ""}`}
           style={{ left: area.x, top: area.y, width: area.w, height: area.h }}
@@ -636,7 +656,15 @@ export function Capture() {
         </div>
       )}
 
-      {(status || (busy && !flying)) && <div className={`cap-status${status ? " error" : ""}`}>{status ?? "Секунду…"}</div>}
+      {savedId ? (
+        <div className="cap-status cap-copy-retry" role="alert" onPointerDown={(e) => e.stopPropagation()}>
+          <span title={status ?? undefined}>Снимок на полке, но не в буфере обмена.</span>
+          <button className="btn primary" disabled={busy} onClick={() => void done()}>Повторить копирование</button>
+          <button className="btn" disabled={busy} onClick={cancel}>Закрыть</button>
+        </div>
+      ) : (status || (busy && !flying)) && (
+        <div className={`cap-status${status ? " error" : ""}`} role={status ? "alert" : "status"}>{status ?? "Секунду…"}</div>
+      )}
     </div>
   );
 }

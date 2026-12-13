@@ -50,6 +50,19 @@ html.is-capture #root {
   color: var(--danger);
 }
 
+.cap-copy-retry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 36px);
+  white-space: normal;
+  pointer-events: auto;
+  cursor: default;
+}
+
 /* Paint the dimming with the screenshot before revealing the window.
    Showing an undimmed frame first produces a brief bright flash. */
 .cap-dim {
@@ -157,6 +170,7 @@ html.is-capture #root {
   transition: opacity 0.12s ease-out;
 }
 
+.cap-copy-retry button:focus-visible,
 .cap-bar :is(button, input, select):focus-visible,
 .cap-papka button:focus-visible {
   outline: 2px solid var(--text);

@@ -56,10 +56,15 @@ async function check(browser) {
           case "capture_close":
           case "capture_text":
             return;
+          case "shelf_copy":
+            window.retried.push(args.id);
+            if (window.failCopy) throw "Буфер занят";
+            return;
           case "editor_result": {
             const png = new DataView(args.buffer, args.byteOffset, args.byteLength);
             window.saved.push([png.getUint32(16), png.getUint32(20)]);
-            return;
+            if (window.failSave) throw "Нет места на диске";
+            return window.failCopy ? "shot-123" : null;
           }
           default:
             throw Error("Unexpected command: " + cmd);
@@ -152,12 +157,12 @@ async function check(browser) {
     await page.keyboard.press(key);
     await page.mouse.up();
     await page.keyboard.press(key);
-    await waitFor("editor_result");
+    await waitFor("capture_close");
     assert.deepEqual(await savedSizes(), [[200, 150]], key + " must not export the whole screen during a drag");
   }
   await reopen();
   await page.keyboard.press("Enter");
-  await waitFor("editor_result");
+  await waitFor("capture_close");
   assert.deepEqual(await savedSizes(), [[1280, 720]], "Intentional full-screen Enter must still work");
 
   const interrupt = async (event) => {
@@ -185,7 +190,7 @@ async function check(browser) {
     await interrupt(event);
     assert.equal(await page.locator(".cap-size").textContent(), "420x220", event + " must restore committed region");
     await page.keyboard.press("Enter");
-    await waitFor("editor_result");
+    await waitFor("capture_close");
     assert.deepEqual(await savedSizes(), [[420, 220]]);
   }
   console.log("Region: no early export; complete, cancelled and interrupted drags; full-screen Enter OK");
@@ -232,6 +237,44 @@ async function check(browser) {
   await waitFor("capture_close");
   assert.deepEqual(await savedSizes(), []);
   console.log("Keyboard: slider, focused Cancel, nested picker and text-field precedence OK");
+
+  await reopen();
+  await select();
+  await page.keyboard.press("t");
+  await page.mouse.click(465, 180);
+  await mark.fill("Сохранить эту пометку");
+  await mark.press("Enter");
+  const original = await page.locator(".cap-canvas").evaluate((el) => el.toDataURL());
+  await page.evaluate(() => { window.failSave = true; });
+  await page.getByRole("button", { name: "Готово" }).click();
+  await waitFor("editor_result");
+  assert.equal((await calls()).includes("capture_close"), false, "Shelf failure closed the capture");
+  await page.getByText(/Нет места на диске/).waitFor();
+  assert.equal(await page.locator(".cap-fly").count(), 0);
+  assert.equal(await page.locator(".cap-size").textContent(), "420x220");
+  assert.equal(await page.locator(".cap-canvas").evaluate((el, reference) => el.toDataURL() === reference, original), true);
+  assert.equal(await page.getByTitle("Отменить (Ctrl+Z)").isEnabled(), true);
+  await page.evaluate(() => { window.failSave = false; });
+  await page.getByRole("button", { name: "Готово" }).click();
+  await waitFor("capture_close");
+  assert.deepEqual(await calls(), ["capture_image", "capture_show", "editor_result", "editor_result", "capture_close"]);
+  assert.deepEqual(await savedSizes(), [[420, 220], [420, 220]]);
+
+  await reopen();
+  await page.evaluate(() => { window.failCopy = true; window.retried = []; });
+  await page.keyboard.press("Enter");
+  const retry = page.getByRole("button", { name: "Повторить копирование" });
+  await retry.waitFor();
+  assert.match(await page.getByRole("alert").textContent(), /на полке/);
+  await retry.click();
+  await waitFor("shelf_copy");
+  assert.equal((await calls()).includes("capture_close"), false);
+  await page.evaluate(() => { window.failCopy = false; });
+  await page.keyboard.press("Enter");
+  await waitFor("capture_close");
+  assert.deepEqual(await page.evaluate(() => window.retried), ["shot-123", "shot-123"]);
+  assert.deepEqual(await savedSizes(), [[1280, 720]], "Clipboard retry must not insert another shelf item");
+  console.log("Save: failed write preserves area and text; clipboard-only retry never resaves OK");
   assert.deepEqual(errors, []);
 }
 
