@@ -417,6 +417,33 @@ async function checkEditor(page) {
   await page.waitForFunction(() => window.calls.includes("plugin:window|close"));
   assert.deepEqual(await page.evaluate(() => window.retried), ["shot-123"]);
   console.log("Editor save: retry clipboard only for the same revision, export changed picture normally");
+
+  await page.setViewportSize({ width: 640, height: 420 });
+  await open();
+  await page.getByTitle("Распознать и перевести").click();
+  await page.waitForFunction(() => window.ocr);
+  await page.evaluate(() => window.ocr.resolve({ text: "Данные A" }));
+  await page.waitForFunction(() => window.pendingTranslation);
+  await page.evaluate(() => window.pendingTranslation.resolve({ text: "Data A", from: "ru", to: "en", provider: "google" }));
+  await translation.waitFor();
+  await rotate.click();
+  const again = page.getByText("Распознать заново");
+  await again.waitFor();
+  const panelFits = () => page.locator(".ed-panel").evaluate((el) => {
+    const visible = (child) => {
+      const box = child.getBoundingClientRect();
+      return box.right <= innerWidth && box.bottom <= innerHeight && child.scrollWidth <= child.clientWidth;
+    };
+    return [...el.querySelectorAll("button, .ed-panel-head, p.error")].every(visible);
+  });
+  assert.equal(await panelFits(), true, "Re-recognition clipped a panel control");
+  await page.evaluate(() => { window.ocr = null; });
+  await again.click();
+  await page.waitForFunction(() => window.ocr);
+  await page.evaluate(() => window.ocr.reject("Сбой распознавания: " + "а".repeat(250)));
+  await page.locator(".ed-panel .error").waitFor();
+  assert.equal(await panelFits(), true, "Long OCR error overflowed the editor");
+  console.log("Editor at 640×420: re-recognition, close control and long OCR errors fit the panel");
 }
 
 async function check(browser) {

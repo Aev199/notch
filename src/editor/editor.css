@@ -153,6 +153,27 @@ html.is-editor #root {
   color: var(--faint);
 }
 
+.ed-panel-part > .error {
+  min-height: 0;
+  margin: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 980px) {
+  .ed-panel-head {
+    height: auto;
+    min-height: 24px;
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  /* Let the retry command wrap before pushing Close off-screen. */
+  .ed-panel-head > .btn {
+    order: 1;
+  }
+}
+
 .ed-ocr,
 .ed-translation {
   flex: 1;
