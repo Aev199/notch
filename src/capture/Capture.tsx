@@ -25,11 +25,12 @@ const TOOLS: { id: Tool; key: string; title: string }[] = [
   ...MARK_TOOLS,
 ];
 
-type Drag =
+type Drag = { pointerId: number } & (
   | { kind: "new"; start: Pt }
   | { kind: "move"; start: Pt; orig: Box }
   | { kind: "resize"; handle: Handle; orig: Box }
-  | { kind: "draw" };
+  | { kind: "draw" }
+);
 
 const GAP = 8;
 /** Where the notch's capsule sits: the top centre, its middle this low (CSS px). */
@@ -215,7 +216,7 @@ export function Capture() {
   const inside = (b: Box, p: Pt) => p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h;
 
   const onPointerDown = (e: ReactPointerEvent) => {
-    if (e.button !== 0 || !img || busy) return;
+    if (e.button !== 0 || !img || busy || drag.current) return;
     if (text) {
       commitText();
       return;
@@ -223,7 +224,9 @@ export function Capture() {
     const p = toImage(e);
     const area = live.current;
     if (!area || tool === "select") {
-      drag.current = area && inside(area, p) ? { kind: "move", start: p, orig: area } : { kind: "new", start: p };
+      drag.current = area && inside(area, p)
+        ? { kind: "move", pointerId: e.pointerId, start: p, orig: area }
+        : { kind: "new", pointerId: e.pointerId, start: p };
     } else if (tool === "text") {
       // The new text field takes the focus, not the page.
       e.preventDefault();
@@ -233,7 +236,7 @@ export function Capture() {
       add(startMark("step", p, color, width, shapes)!);
       return;
     } else {
-      drag.current = { kind: "draw" };
+      drag.current = { kind: "draw", pointerId: e.pointerId };
       draft.current = startMark(tool, p, color, width, shapes);
     }
     root.current?.setPointerCapture(e.pointerId);
@@ -241,17 +244,17 @@ export function Capture() {
   };
 
   const startResize = (e: ReactPointerEvent, handle: Handle) => {
-    if (e.button !== 0 || !live.current || busy) return;
+    if (e.button !== 0 || !live.current || busy || drag.current) return;
     e.stopPropagation();
     if (text) commitText();
-    drag.current = { kind: "resize", handle, orig: live.current };
+    drag.current = { kind: "resize", pointerId: e.pointerId, handle, orig: live.current };
     root.current?.setPointerCapture(e.pointerId);
     setDragging(true);
   };
 
   const onPointerMove = (e: ReactPointerEvent) => {
     const d = drag.current;
-    if (!d || !img) return;
+    if (!d || d.pointerId !== e.pointerId || !img) return;
     const p = toImage(e);
     if (d.kind === "draw") {
       if (draft.current) extendMark(draft.current, p, e.shiftKey);
@@ -265,12 +268,19 @@ export function Capture() {
     schedule();
   };
 
-  const onPointerUp = () => {
+  const onPointerEnd = (e: ReactPointerEvent) => {
     const d = drag.current;
+    if (!d || d.pointerId !== e.pointerId) return;
     drag.current = null;
     cancelAnimationFrame(frame.current);
     setDragging(false);
-    if (!d) return;
+    if (e.type !== "pointerup") {
+      // Lost capture / OS interruption is not an accepted area or mark.
+      draft.current = null;
+      live.current = sel;
+      draw();
+      return;
+    }
     if (d.kind === "draw") {
       const s = draft.current;
       draft.current = null;
@@ -333,7 +343,7 @@ export function Capture() {
   };
 
   const run = async (job: (current: () => boolean) => Promise<void>) => {
-    if (busy || !img || closing.current) return;
+    if (busy || !img || closing.current || drag.current) return;
     const seq = loadSeq.current;
     setBusy(true);
     setStatus(null);
@@ -370,6 +380,7 @@ export function Capture() {
    *  project's inbox. The backend closes the window once it is written. */
   const sendToProject = async (project: string, caption: string) => {
     // Busy like «Готово»: no second way out while this one is on its way.
+    if (drag.current) throw new Error("Завершите выделение области");
     if (closing.current || busy) throw new Error("Снимок уже закрывается");
     const seq = loadSeq.current;
     setBusy(true);
@@ -415,6 +426,12 @@ export function Capture() {
   keys.current = { done, cancel, undo, redoOne, img, tool };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Until release, sel is still the previous region (or null = full
+      // screen). Never let a shortcut export that instead of the live box.
+      if (drag.current && e.key !== "Escape") {
+        e.preventDefault();
+        return;
+      }
       // The text field has its own keys (Enter, Esc).
       if ((e.target as HTMLElement).closest?.("textarea, select, input")) return;
       const { done, cancel, undo, redoOne, img, tool } = keys.current;
@@ -480,8 +497,9 @@ export function Capture() {
       className={`capture tool-${tool}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
+      onLostPointerCapture={onPointerEnd}
     >
       <canvas ref={canvas} className="cap-canvas" />
       <div className={`cap-dim${flying ? " away" : ""}`}>

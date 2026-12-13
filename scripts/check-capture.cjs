@@ -18,6 +18,8 @@ async function check(browser) {
   await page.addInitScript(() => {
     const listeners = {};
     window.calls = [];
+    window.saved = [];
+    window.addEventListener("pointerdown", (e) => { window.pointer = e.pointerId; });
     window.reopen = () => listeners["capture-open"]({ payload: null });
     window.__TAURI_INTERNALS__ = {
       transformCallback: (handler) => handler,
@@ -53,8 +55,12 @@ async function check(browser) {
           case "capture_show":
           case "capture_close":
           case "capture_text":
-          case "editor_result":
             return;
+          case "editor_result": {
+            const png = new DataView(args.buffer, args.byteOffset, args.byteLength);
+            window.saved.push([png.getUint32(16), png.getUint32(20)]);
+            return;
+          }
           default:
             throw Error("Unexpected command: " + cmd);
         }
@@ -65,7 +71,7 @@ async function check(browser) {
   const calls = () => page.evaluate(() => window.calls.filter((cmd) => !cmd.includes("|") && cmd !== "get_settings"));
   const waitFor = (cmd) => page.waitForFunction((name) => window.calls.includes(name), cmd);
   const reopen = async () => {
-    await page.evaluate(() => { window.calls.length = 0; window.reopen(); });
+    await page.evaluate(() => { window.calls.length = 0; window.saved.length = 0; window.reopen(); });
     await waitFor("capture_show");
     assert.deepEqual(await calls(), ["capture_image", "capture_show"]);
   };
@@ -133,6 +139,56 @@ async function check(browser) {
   await waitFor("papka_send_capture");
   assert.deepEqual(await page.evaluate(() => window.sent), ["b"]);
   console.log("Projects: hidden active target blocked, explicit visible choice delivered once");
+
+  const dragRegion = async () => {
+    await page.mouse.move(100, 100);
+    await page.mouse.down();
+    await page.mouse.move(300, 250, { steps: 3 });
+  };
+  const savedSizes = () => page.evaluate(() => window.saved);
+  for (const key of ["Enter", "Control+c", "Control+s"]) {
+    await reopen();
+    await dragRegion();
+    await page.keyboard.press(key);
+    await page.mouse.up();
+    await page.keyboard.press(key);
+    await waitFor("editor_result");
+    assert.deepEqual(await savedSizes(), [[200, 150]], key + " must not export the whole screen during a drag");
+  }
+  await reopen();
+  await page.keyboard.press("Enter");
+  await waitFor("editor_result");
+  assert.deepEqual(await savedSizes(), [[1280, 720]], "Intentional full-screen Enter must still work");
+
+  const interrupt = async (event) => {
+    await page.evaluate((type) => {
+      document.querySelector(".capture").dispatchEvent(new PointerEvent(type, { pointerId: window.pointer, bubbles: true }));
+    }, event);
+    await page.mouse.up();
+  };
+  await reopen();
+  await dragRegion();
+  await interrupt("pointercancel");
+  assert.equal(await page.locator(".cap-size").count(), 0);
+  assert.deepEqual(await savedSizes(), []);
+  await select();
+  await dragRegion(); // arrow draft
+  await interrupt("lostpointercapture");
+  assert.equal(await page.getByTitle("Отменить (Ctrl+Z)").isDisabled(), true);
+  await page.keyboard.press("Escape");
+
+  for (const event of ["pointercancel", "lostpointercapture"]) {
+    await reopen();
+    await select();
+    await page.keyboard.press("v");
+    await dragRegion();
+    await interrupt(event);
+    assert.equal(await page.locator(".cap-size").textContent(), "420x220", event + " must restore committed region");
+    await page.keyboard.press("Enter");
+    await waitFor("editor_result");
+    assert.deepEqual(await savedSizes(), [[420, 220]]);
+  }
+  console.log("Region: no early export; complete, cancelled and interrupted drags; full-screen Enter OK");
   assert.deepEqual(errors, []);
 }
 
