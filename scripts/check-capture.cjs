@@ -483,6 +483,30 @@ async function checkEditor(page) {
   await checkBlocked("previous text actionable after another rotation");
   assert.deepEqual(staleOcr, []);
   console.log("Editor OCR: stale text blocked across failure and rotation, no late translation, retry copies current only");
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  for (const action of ["rotate", "drag"]) {
+    await open();
+    await page.evaluate(() => { window.slowOutput = true; });
+    await page.keyboard.press("Control+s");
+    await page.waitForFunction(() => window.finishOutput);
+    if (action === "rotate") {
+      await rotate.click();
+      await page.waitForFunction(() => document.querySelector(".ed-canvas").width === 180);
+    } else {
+      await page.getByTitle("Обрезать (C)").click();
+      await drag();
+    }
+    await page.evaluate(() => { window.slowOutput = false; window.finishOutput(); });
+    await settle();
+    assert.equal(await page.evaluate(() => window.calls.includes("plugin:window|close")), false, action + " lost after a slow save");
+    await page.getByRole("alert").filter({ hasText: /Новые правки/ }).waitFor();
+    if (action === "drag") await page.mouse.up();
+    await page.keyboard.press("Control+s");
+    await page.waitForFunction(() => window.calls.includes("plugin:window|close"));
+    assert.deepEqual(await sizes(), [[320, 180], action === "rotate" ? [180, 320] : [120, 90]]);
+  }
+  console.log("Editor save: a new rotation or gesture outlives the old write, second save uses latest pixels");
 }
 
 async function check(browser) {

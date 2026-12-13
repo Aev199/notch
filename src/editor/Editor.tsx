@@ -407,6 +407,14 @@ export function Editor({ initialId }: { initialId: string }) {
   }, [textOpen]);
 
   // ---- output ------------------------------------------------------------
+  // PNG encoding and the native save are asynchronous. Closing the window
+  // may discard a mark or text the user started after pressing Save.
+  const latestEdit = useRef({ shapes, text });
+  useLayoutEffect(() => {
+    latestEdit.current = { shapes, text };
+  }, [shapes, text]);
+  const changedSinceSave = () => latestEdit.current.shapes !== shapes || latestEdit.current.text !== text || !!draft.current || !!grab.current;
+
   /** PNG of the current crop; `bare` leaves the annotations out (for OCR). */
   const exportPng = async (bare = false): Promise<Uint8Array> => {
     if (!img) throw new Error("картинка не загружена");
@@ -438,13 +446,16 @@ export function Editor({ initialId }: { initialId: string }) {
         if (!isCurrent()) return;
         if (saved) {
           setPartial({ shapes, id: saved });
-          setStatus(null);
+          if (changedSinceSave()) failure("На полке предыдущая версия, буфер недоступен. Новые правки ещё не сохранены.");
+          else setStatus(null);
           return;
         }
       }
       if (!isCurrent()) return;
-      if (action === "save") await getCurrentWindow().close();
-      else {
+      if (action === "save") {
+        if (changedSinceSave()) failure("Сохранена предыдущая версия. Новые правки ещё не сохранены.");
+        else await getCurrentWindow().close();
+      } else {
         if (retryId) setPartial({ shapes, id: retryId, copied: true });
         flash("Скопировано в буфер");
       }
