@@ -194,6 +194,7 @@ html.is-editor #root {
   background: transparent;
 }
 
+.ed-ocr:read-only,
 .ed-ocr::placeholder {
   color: var(--faint);
 }

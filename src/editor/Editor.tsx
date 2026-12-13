@@ -93,10 +93,10 @@ export function Editor({ initialId }: { initialId: string }) {
   // Side panel: text found on the picture and its translation.
   const [panel, setPanel] = useState(false);
   const [ocrText, setOcrText] = useState("");
-  const [ocr, setOcr] = useState<Job<null>>({ state: "idle" });
+  const [ocr, setOcr] = useState<Job<null> | { state: "stale" }>({ state: "idle" });
   const [tr, setTr] = useState<Job<Translation>>({ state: "idle" });
   const [provider, setProvider] = useState<Provider>("offline");
-  const ocrCrop = useRef<string>("");
+  const ocrFrame = useRef(0);
   const trSeq = useRef(0);
   const trTimer = useRef<number>();
 
@@ -459,10 +459,16 @@ export function Editor({ initialId }: { initialId: string }) {
   };
 
   // ---- text & translation ------------------------------------------------
-  const cropKey = () => {
-    const c = base ? cropOf(segment, base.width, base.height) : null;
-    return c ? `${rot}:${c.x},${c.y},${c.w},${c.h}` : "";
-  };
+  const cropBox = base ? cropOf(segment, base.width, base.height) : null;
+  // OCR ignores annotations, but not a new crop or rotation. Invalidate
+  // both queued requests and displayed answers before the next paint.
+  useLayoutEffect(() => {
+    ocrFrame.current++;
+    window.clearTimeout(trTimer.current);
+    trSeq.current++;
+    setOcr((job) => job.state === "idle" ? job : { state: "stale" });
+    setTr((job) => job.state === "idle" ? job : { state: "idle" });
+  }, [rotShape, cropBox?.x, cropBox?.y, cropBox?.w, cropBox?.h]);
 
   const runTranslate = async (source: string) => {
     if (!isCurrent()) return;
@@ -483,20 +489,22 @@ export function Editor({ initialId }: { initialId: string }) {
 
   /** Reads the text in the current crop (whole picture without a crop). */
   const recognize = async (): Promise<string | null> => {
-    if (!isCurrent()) return null;
+    if (!isCurrent() || draft.current || grab.current) return null;
+    const frame = ++ocrFrame.current;
+    const active = () => isCurrent() && frame === ocrFrame.current;
     setPanel(true);
+    setOcrText("");
     setOcr({ state: "busy" });
     try {
       const png = await exportPng(true);
-      if (!isCurrent()) return null;
+      if (!active()) return null;
       const { text: found } = await api.ocrPng(png);
-      if (!isCurrent()) return null;
-      ocrCrop.current = cropKey();
+      if (!active()) return null;
       setOcrText(found);
       setOcr({ state: "done", value: null });
       return found;
     } catch (e) {
-      if (isCurrent()) setOcr({ state: "error", message: errorText(e) });
+      if (active()) setOcr({ state: "error", message: errorText(e) });
       return null;
     }
   };
@@ -506,14 +514,13 @@ export function Editor({ initialId }: { initialId: string }) {
       setPanel(false);
       return;
     }
-    if (ocr.state !== "done" || ocrCrop.current !== cropKey()) void recognize();
+    if (ocr.state !== "done") void recognize();
     else setPanel(true);
   };
 
   const translateImage = async () => {
     setPanel(true);
-    const fresh = ocr.state === "done" && ocrCrop.current === cropKey();
-    const source = fresh ? ocrText : await recognize();
+    const source = ocr.state === "done" ? ocrText : await recognize();
     if (source) void runTranslate(source);
   };
 
@@ -541,7 +548,7 @@ export function Editor({ initialId }: { initialId: string }) {
     }
   };
 
-  const stale = ocr.state === "done" && ocrCrop.current !== cropKey();
+  const textReady = ocr.state === "done" && !!ocrText.trim();
   const [from, to] = tr.state === "done" ? [tr.value.from, tr.value.to] : direction(ocrText);
 
   // ---- zoom & pan --------------------------------------------------------
@@ -719,7 +726,6 @@ export function Editor({ initialId }: { initialId: string }) {
           height: sel.height * scale,
         }
       : null;
-  const cropBox = base ? cropOf(segment, base.width, base.height) : null;
   const notice = status ?? (needsCopy ? { message: "Снимок на полке, но не в буфере обмена.", error: true } : null);
 
   return (
@@ -888,8 +894,8 @@ export function Editor({ initialId }: { initialId: string }) {
               <div className="ed-panel-head">
                 <span>Текст на картинке</span>
                 {ocr.state === "busy" && <span className="spinner" />}
-                {stale && (
-                  <button className="btn" onClick={() => void recognize()} title="Рамка обрезки изменилась">
+                {ocr.state === "stale" && (
+                  <button className="btn" onClick={() => void recognize()} title="Рамка или поворот изменились">
                     Распознать заново
                   </button>
                 )}
@@ -904,16 +910,17 @@ export function Editor({ initialId }: { initialId: string }) {
                 <textarea
                   className="ed-ocr"
                   value={ocrText}
+                  readOnly={ocr.state !== "done"}
                   placeholder={ocr.state === "busy" ? "Распознаю…" : "Текст не найден"}
                   spellCheck={false}
                   onChange={(e) => onOcrEdit(e.target.value)}
                 />
               )}
               <div className="ed-panel-actions">
-                <button className="btn" disabled={!ocrText.trim()} onClick={() => void copyText(ocrText)}>
+                <button className="btn" disabled={!textReady} onClick={() => void copyText(ocrText)}>
                   Копировать
                 </button>
-                <button className="btn" disabled={!ocrText.trim() || tr.state === "busy"} onClick={() => void runTranslate(ocrText)}>
+                <button className="btn" disabled={!textReady || tr.state === "busy"} onClick={() => void runTranslate(ocrText)}>
                   Перевести
                 </button>
               </div>

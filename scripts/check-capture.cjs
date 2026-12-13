@@ -304,12 +304,6 @@ async function checkEditor(page) {
   assert.equal(await textCopy(), false);
   await page.waitForFunction(() => window.saved.length);
   assert.deepEqual(await sizes(), [[320, 180]]);
-  const rotate = page.getByTitle("Повернуть вправо");
-  await rotate.press("Space");
-  assert.equal(await rotate.evaluate((el) => getComputedStyle(el).outlineWidth), "2px");
-  await page.waitForFunction(() => document.querySelector(".ed-canvas").width === 180);
-  console.log("Editor keyboard: selected text keeps Ctrl+C, unfocused copy exports, Space activates a button");
-
   const ocr = page.locator(".ed-ocr");
   const copyTranslation = page.getByRole("button", { name: "Копировать перевод" });
   await ocr.fill("Вторая строка");
@@ -328,6 +322,12 @@ async function checkEditor(page) {
   await copyTranslation.click();
   assert.deepEqual(await page.evaluate(() => window.transfers), [["copy_text", "Check"]]);
   console.log("Editor text: typing disables stale translation, clearing rejects late reply; current result can be copied");
+
+  const rotate = page.getByTitle("Повернуть вправо");
+  await rotate.press("Space");
+  assert.equal(await rotate.evaluate((el) => getComputedStyle(el).outlineWidth), "2px");
+  await page.waitForFunction(() => document.querySelector(".ed-canvas").width === 180);
+  console.log("Editor keyboard: selected text keeps Ctrl+C, unfocused copy exports, Space activates a button");
 
   const another = (id) => page.evaluate((id) => window.testEvent("editor-open", id), id);
   const shows = (n) => page.waitForFunction((n) => window.calls.filter((c) => c === "editor_show").length >= n, n);
@@ -444,6 +444,34 @@ async function checkEditor(page) {
   await page.locator(".ed-panel .error").waitFor();
   assert.equal(await panelFits(), true, "Long OCR error overflowed the editor");
   console.log("Editor at 640×420: re-recognition, close control and long OCR errors fit the panel");
+
+  const staleOcr = [];
+  const panelText = page.locator(".ed-panel").getByRole("button", { name: "Копировать", exact: true });
+  const panelTranslate = page.locator(".ed-panel").getByRole("button", { name: "Перевести", exact: true });
+  const checkBlocked = async (stage) => {
+    if (await panelText.isEnabled() || await panelTranslate.isEnabled() || await translation.count()) staleOcr.push(stage);
+  };
+  await checkBlocked("previous text actionable after failed OCR");
+  await open();
+  await page.getByTitle("Распознать и перевести").click();
+  await page.waitForFunction(() => window.ocr);
+  await rotate.click();
+  await page.waitForFunction(() => document.querySelector(".ed-canvas").width === 180);
+  await page.evaluate(() => window.ocr.resolve({ text: "Старые данные" }));
+  await settle();
+  if (await page.evaluate(() => window.calls.includes("translate"))) staleOcr.push("old text sent after rotation");
+  assert.deepEqual(staleOcr, []);
+  await again.click();
+  await page.waitForFunction(() => window.calls.filter((c) => c === "ocr_png").length === 2);
+  assert.equal(await ocr.isEditable(), false);
+  await page.evaluate(() => window.ocr.resolve({ text: "Новые данные" }));
+  await panelText.click();
+  assert.deepEqual(await page.evaluate(() => window.transfers), [["copy_text", "Новые данные"]]);
+  await rotate.click();
+  await again.waitFor();
+  await checkBlocked("previous text actionable after another rotation");
+  assert.deepEqual(staleOcr, []);
+  console.log("Editor OCR: stale text blocked across failure and rotation, no late translation, retry copies current only");
 }
 
 async function check(browser) {
