@@ -310,6 +310,25 @@ async function checkEditor(page) {
   await page.waitForFunction(() => document.querySelector(".ed-canvas").width === 180);
   console.log("Editor keyboard: selected text keeps Ctrl+C, unfocused copy exports, Space activates a button");
 
+  const ocr = page.locator(".ed-ocr");
+  const copyTranslation = page.getByRole("button", { name: "Копировать перевод" });
+  await ocr.fill("Вторая строка");
+  const unsafe = [];
+  if (await copyTranslation.isEnabled()) unsafe.push("prior translation available on edit");
+  await page.waitForFunction(() => window.pendingTranslation?.text === "Вторая строка");
+  await ocr.fill("");
+  await page.evaluate(() => window.pendingTranslation.resolve({ text: "Second line", from: "ru", to: "en", provider: "google" }));
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  if (await translation.count() || await copyTranslation.count()) unsafe.push("late translation after clear");
+  assert.deepEqual(unsafe, []);
+  await ocr.fill("Проверка");
+  await page.locator(".ed-panel").getByRole("button", { name: "Перевести", exact: true }).click();
+  await page.waitForFunction(() => window.pendingTranslation?.text === "Проверка");
+  await page.evaluate(() => window.pendingTranslation.resolve({ text: "Check", from: "ru", to: "en", provider: "google" }));
+  await copyTranslation.click();
+  assert.deepEqual(await page.evaluate(() => window.transfers), [["copy_text", "Check"]]);
+  console.log("Editor text: typing disables stale translation, clearing rejects late reply; current result can be copied");
+
   const another = (id) => page.evaluate((id) => window.testEvent("editor-open", id), id);
   const shows = (n) => page.waitForFunction((n) => window.calls.filter((c) => c === "editor_show").length >= n, n);
   const settle = () => page.evaluate(() => new Promise((done) => {

@@ -498,11 +498,17 @@ export function Editor({ initialId }: { initialId: string }) {
 
   const onOcrEdit = (value: string) => {
     setOcrText(value);
-    // Keep the translation in step with hand corrections.
-    if (tr.state !== "idle") {
-      window.clearTimeout(trTimer.current);
-      trTimer.current = window.setTimeout(() => void runTranslate(value), 600);
+    // A previously translated line must stop being copyable before the
+    // debounce, even if the new line is empty or an old request finishes.
+    if (tr.state === "idle") return;
+    window.clearTimeout(trTimer.current);
+    trSeq.current++;
+    if (!value.trim()) {
+      setTr({ state: "idle" });
+      return;
     }
+    setTr({ state: "busy" });
+    trTimer.current = window.setTimeout(() => void runTranslate(value), 600);
   };
 
   const copyText = async (value: string) => {
