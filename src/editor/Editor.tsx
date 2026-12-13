@@ -77,7 +77,7 @@ export function Editor({ initialId }: { initialId: string }) {
   const pan = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const [spaceDown, setSpaceDown] = useState(false);
   const [text, setText] = useState<TextDraft | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ message: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   // Side panel: text found on the picture and its translation.
   const [panel, setPanel] = useState(false);
@@ -108,9 +108,11 @@ export function Editor({ initialId }: { initialId: string }) {
   );
   const segment = useMemo(() => shapes.slice(rot + 1), [shapes, rot]);
 
+  const failure = (error: unknown) => setStatus({ message: errorText(error), error: true });
   const flash = (message: string) => {
-    setStatus(message);
-    window.setTimeout(() => setStatus((s) => (s === message ? null : s)), 1600);
+    const notice = { message, error: false };
+    setStatus(notice);
+    window.setTimeout(() => setStatus((s) => (s === notice ? null : s)), 1600);
   };
 
   // ---- loading -----------------------------------------------------------
@@ -129,13 +131,14 @@ export function Editor({ initialId }: { initialId: string }) {
       setSelected(null);
       setText(null);
       setId(shotId);
+      setStatus(null);
       setPanel(false);
       setOcr({ state: "idle" });
       setTr({ state: "idle" });
       setOcrText("");
       setZoom(1);
     } catch (e) {
-      setStatus(errorText(e));
+      failure(e);
     }
     // The picture is drawn on the next frame: once it is presented, the
     // window comes forward (a new one leaves its cloak only now — no white
@@ -310,7 +313,7 @@ export function Editor({ initialId }: { initialId: string }) {
       const pixels = new ImageData(new Uint8ClampedArray(raw.buffer, 8, w * h * 4), w, h);
       placeImage(await createImageBitmap(pixels));
     } catch (e) {
-      flash(errorText(e));
+      failure(e);
     }
   };
 
@@ -323,7 +326,7 @@ export function Editor({ initialId }: { initialId: string }) {
       const snap = await api.snapshot();
       setPicker(snap.shelf.filter((s) => s.id !== id));
     } catch (e) {
-      flash(errorText(e));
+      failure(e);
     }
   };
 
@@ -333,7 +336,7 @@ export function Editor({ initialId }: { initialId: string }) {
       const bytes = await api.shelfImage(item.id);
       placeImage(await createImageBitmap(new Blob([bytes], { type: "image/png" })));
     } catch (e) {
-      flash(errorText(e));
+      failure(e);
     }
   };
 
@@ -382,7 +385,7 @@ export function Editor({ initialId }: { initialId: string }) {
       if (action === "save") await getCurrentWindow().close();
       else flash("Скопировано в буфер");
     } catch (e) {
-      setStatus(errorText(e));
+      failure(e);
     } finally {
       setBusy(false);
     }
@@ -456,7 +459,7 @@ export function Editor({ initialId }: { initialId: string }) {
       await api.copyText(value);
       flash("Текст скопирован");
     } catch (e) {
-      setStatus(errorText(e));
+      failure(e);
     }
   };
 
@@ -709,7 +712,11 @@ export function Editor({ initialId }: { initialId: string }) {
           </button>
         </div>
         <span className="push" />
-        {status && <span className="ed-status">{status}</span>}
+        {status && (
+          <span className={status.error ? "ed-status error" : "ed-status"} role={status.error ? "alert" : "status"} title={status.message}>
+            {status.message}
+          </span>
+        )}
         {cropBox && base && (cropBox.w !== base.width || cropBox.h !== base.height) && (
           <span className="ed-status dim">
             {cropBox.w}×{cropBox.h}

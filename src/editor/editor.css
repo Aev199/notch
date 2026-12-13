@@ -91,6 +91,16 @@ html.is-editor #root {
   color: var(--ok);
 }
 
+.ed-status.error {
+  min-width: 0;
+  max-width: 100%;
+  max-height: 3.75em;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  color: var(--danger);
+}
+
 .ed-status.dim {
   color: var(--faint);
 }

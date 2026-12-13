@@ -226,6 +226,33 @@ async function checkTranslation(page) {
   console.log("Translation: clipboard errors stay visible, retain the result and clear on successful retry");
 }
 
+async function checkEditor(page) {
+  const open = async () => {
+    await page.goto("https://notch.test/index.html?editor=a");
+    await page.waitForFunction(() => window.calls.includes("editor_show"));
+  };
+  await page.setViewportSize({ width: 640, height: 420 });
+  await open();
+  const copy = page.getByTitle("Копировать результат (Ctrl+C)");
+  await page.evaluate(() => { window.failSave = true; });
+  await copy.click();
+  const status = page.locator(".ed-status:not(.dim)");
+  await status.waitFor();
+  const state = await status.evaluate((el) => ({
+    color: getComputedStyle(el).color, right: el.getBoundingClientRect().right,
+    clipped: el.scrollWidth > el.clientWidth, role: el.getAttribute("role"),
+  }));
+  assert.ok(state.right <= 640 && !state.clipped && state.role === "alert", JSON.stringify(state));
+  const save = await page.getByRole("button", { name: "Сохранить", exact: true }).boundingBox();
+  assert.ok(save.x + save.width <= 640 && save.y + save.height <= 420);
+  await page.evaluate(() => { window.failSave = false; });
+  await copy.click();
+  await page.getByText("Скопировано в буфер").waitFor();
+  assert.equal(await status.getAttribute("role"), "status");
+  assert.notEqual(await status.evaluate((el) => getComputedStyle(el).color), state.color);
+  console.log("Editor: failure visible and distinct from success at 640×420; retry succeeds");
+}
+
 async function check(browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.setDefaultTimeout(5000);
@@ -260,6 +287,7 @@ async function check(browser) {
     window.reopen = () => emit("capture-open", null);
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_, id) => listeners.delete(id) };
     window.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: "editor" } },
       transformCallback: (handler) => handler,
       async invoke(cmd, args, options) {
         window.calls.push(cmd);
@@ -345,9 +373,20 @@ async function check(browser) {
             window.retried.push(args.id);
             if (window.failCopy) throw "Буфер занят";
             return;
+          case "shelf_image": {
+            const image = document.createElement("canvas");
+            image.width = args.id === "b" ? 240 : 320;
+            image.height = 180;
+            image.getContext("2d").fillRect(0, 0, image.width, image.height);
+            return (await new Promise((done) => image.toBlob(done, "image/png"))).arrayBuffer();
+          }
+          case "editor_show":
+          case "plugin:window|close":
+            return;
           case "editor_result": {
             const png = new DataView(args.buffer, args.byteOffset, args.byteLength);
             window.saved.push([png.getUint32(16), png.getUint32(20)]);
+            if (window.failSave && location.search.includes("editor=")) throw "Ошибка записи: " + "а".repeat(200);
             if (window.failSave) throw "Нет места на диске: " + "очень-длинное-имя-".repeat(4);
             return window.failCopy ? "shot-123" : null;
           }
@@ -376,6 +415,7 @@ async function check(browser) {
   await checkSettings(page);
   await checkHistory(page);
   await checkTranslation(page);
+  await checkEditor(page);
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("https://notch.test/index.html?capture=1");
   await waitFor("capture_show");
