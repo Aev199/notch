@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::Cursor;
+use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 
 /// Longest side of a shelf thumbnail, in pixels.
@@ -153,6 +153,33 @@ fn unhex32(text: &str) -> Option<[u8; 32]> {
 
 fn data_url(png: &[u8]) -> String {
     format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+}
+
+/// Reload treats any complete-looking shot-*.png as saved, even without a
+/// thumbnail. Publish that name last; only roll back files we created.
+fn write_pair(full: &Path, thumb: &Path, enc: &Encoded) -> io::Result<()> {
+    fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut file = fs::File::create_new(path)?;
+        let written = file.write_all(bytes);
+        drop(file);
+        if written.is_err() {
+            let _ = fs::remove_file(path);
+        }
+        written
+    }
+
+    let pending = full.with_extension("part");
+    write_new(&pending, &enc.png)?;
+    if let Err(e) = write_new(thumb, &enc.thumb) {
+        let _ = fs::remove_file(pending);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&pending, full) {
+        let _ = fs::remove_file(pending);
+        let _ = fs::remove_file(thumb);
+        return Err(e);
+    }
+    Ok(())
 }
 
 impl Shelf {
@@ -422,8 +449,7 @@ impl Shelf {
             n += 1;
         }
         let (full, thumb_path) = self.paths(&stem);
-        fs::write(&full, &enc.png).map_err(|e| e.to_string())?;
-        fs::write(&thumb_path, &enc.thumb).map_err(|e| e.to_string())?;
+        write_pair(&full, &thumb_path, &enc).map_err(|e| e.to_string())?;
         self.last_hash = Some(enc.hash);
         let item = ShelfItem {
             id: stem,
@@ -562,6 +588,46 @@ mod tests {
         assert!(smaller.remove(&id));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_thumbnail_cannot_restore_a_rejected_capture_or_evict_the_previous_one() {
+        let dir = temp_dir("failed-thumbnail");
+        let mut shelf = Shelf::open(&dir, 1).unwrap();
+        let old = shelf.add_rgba(4, 4, pixels(4, 4, 1), 1).unwrap().unwrap();
+        let (full, thumb) = shelf.paths("shot-0000000000002");
+        // Refuse just the thumbnail write, even when tests run as root.
+        fs::create_dir(&thumb).unwrap();
+        assert!(shelf.add_rgba(4, 4, pixels(4, 4, 2), 2).is_err());
+        assert_eq!(shelf.items()[0].id, old.id);
+        fs::remove_dir(&thumb).unwrap();
+
+        let mut reopened = Shelf::open(&dir, 1).unwrap();
+        assert_eq!(reopened.items()[0].id, old.id);
+        assert!(!full.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3); // original, thumbnail, hashes
+        let retry = reopened.add_rgba(4, 4, pixels(4, 4, 2), 2).unwrap().unwrap();
+        assert_eq!(reopened.load_rgba(&retry.id).unwrap().2, pixels(4, 4, 2));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_publication_removes_only_its_own_files() {
+        let dir = temp_dir("failed-publication");
+        let shelf = Shelf::open(&dir, 1).unwrap();
+        let (full, thumb) = shelf.paths("shot-0000000000003");
+        let encoded = encode(4, 4, pixels(4, 4, 3)).unwrap();
+        fs::create_dir(&full).unwrap(); // force rename to fail after both writes
+        assert!(write_pair(&full, &thumb, &encoded).is_err());
+        assert!(full.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir(&full).unwrap();
+        fs::write(&thumb, b"existing file").unwrap();
+        assert!(write_pair(&full, &thumb, &encoded).is_err());
+        assert_eq!(fs::read(&thumb).unwrap(), b"existing file");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
