@@ -507,6 +507,29 @@ async function checkEditor(page) {
     assert.deepEqual(await sizes(), [[320, 180], action === "rotate" ? [180, 320] : [120, 90]]);
   }
   console.log("Editor save: a new rotation or gesture outlives the old write, second save uses latest pixels");
+
+  await open();
+  await page.keyboard.press("Control+v");
+  const placed = page.locator(".ed-selection");
+  await placed.waitFor();
+  const geometry = () => placed.boundingBox();
+  const original = await geometry();
+  for (const [target, event] of [[placed, "pointercancel"], [placed.locator(".ed-handle"), "lostpointercapture"]]) {
+    const box = await target.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 50, box.y + box.height / 2 + 30, { steps: 3 });
+    await settle();
+    assert.notDeepEqual(await geometry(), original);
+    await target.dispatchEvent(event, { pointerId: await page.evaluate(() => window.pointer) });
+    await page.mouse.up();
+    await settle();
+    assert.deepEqual(await geometry(), original, event + " committed a cancelled pasted-image edit");
+  }
+  await page.keyboard.press("Control+z");
+  await placed.waitFor({ state: "detached" });
+  assert.equal(await page.getByTitle("Отменить (Ctrl+Z)").isDisabled(), true);
+  console.log("Editor gestures: cancelled motion and lost resize restore position without consuming Undo");
 }
 
 async function check(browser) {
@@ -539,7 +562,7 @@ async function check(browser) {
     window.pasted = [];
     window.calls = [];
     window.saved = [];
-    window.addEventListener("pointerdown", (e) => { window.pointer = e.pointerId; });
+    window.addEventListener("pointerdown", (e) => { window.pointer = e.pointerId; }, true);
     window.reopen = () => emit("capture-open", null);
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_, id) => listeners.delete(id) };
     window.__TAURI_INTERNALS__ = {
@@ -637,6 +660,12 @@ async function check(browser) {
             const bytes = await (await new Promise((done) => image.toBlob(done, "image/png"))).arrayBuffer();
             if (args.id === "slow") await new Promise((done) => { window.pendingLoad = done; });
             return bytes;
+          }
+          case "clipboard_image": {
+            const pixels = new ArrayBuffer(8 + 40 * 24 * 4);
+            new Uint32Array(pixels, 0, 2).set([40, 24]);
+            new Uint8Array(pixels, 8).fill(255);
+            return pixels;
           }
           case "editor_show":
           case "plugin:window|close":

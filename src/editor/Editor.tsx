@@ -104,6 +104,7 @@ export function Editor({ initialId }: { initialId: string }) {
   const textField = useRef<HTMLTextAreaElement>(null);
   const draft = useRef<Shape | null>(null);
   const grab = useRef<Grab | null>(null);
+  const editPointer = useRef<number | null>(null);
   const crop = useRef<Box>({ x: 0, y: 0, w: 1, h: 1 });
   const frame = useRef(0);
 
@@ -138,6 +139,7 @@ export function Editor({ initialId }: { initialId: string }) {
     setTr({ state: "idle" });
     draft.current = null;
     grab.current = null;
+    editPointer.current = null;
     pan.current = null;
     try {
       const bytes = await api.shelfImage(shotId);
@@ -241,7 +243,7 @@ export function Editor({ initialId }: { initialId: string }) {
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isCurrent() || e.button !== 0 || !base) return;
+    if (!isCurrent() || editPointer.current !== null || e.button !== 0 || !base) return;
     setPicker(null);
     if (text) {
       commitText();
@@ -267,20 +269,23 @@ export function Editor({ initialId }: { initialId: string }) {
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
+    editPointer.current = e.pointerId;
     draft.current = tool === "crop" ? { t: "crop", a: p, b: p } : startMark(tool, p, color, width, shapes);
     redraw();
   };
 
   const startGrab = (e: React.PointerEvent, index: number, mode: Grab["mode"]) => {
-    if (!isCurrent()) return;
+    if (!isCurrent() || editPointer.current !== null || e.button !== 0) return;
     const s = shapes[index];
     if (s.t !== "image") return;
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    editPointer.current = e.pointerId;
     grab.current = { index, mode, start: toImage(e), orig: s };
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
+    if (editPointer.current !== e.pointerId) return;
     const g = grab.current;
     if (g) {
       const p = toImage(e);
@@ -306,7 +311,21 @@ export function Editor({ initialId }: { initialId: string }) {
     redraw();
   };
 
-  const onPointerUp = () => {
+  const cancelPointer = (e: React.PointerEvent) => {
+    if (editPointer.current !== e.pointerId) return;
+    editPointer.current = null;
+    draft.current = null;
+    const g = grab.current;
+    grab.current = null;
+    // Unlike a mark, a picture is moved live. A lost pointer must restore
+    // the original shape without adding anything to the undo stack.
+    if (g) setShapes((list) => list.map((s, i) => i === g.index && s.t === "image" && s.src === g.orig.src ? g.orig : s));
+    else redraw();
+  };
+
+  const onPointerUp = (e: React.PointerEvent) => {
+    if (editPointer.current !== e.pointerId) return;
+    editPointer.current = null;
     const g = grab.current;
     if (g) {
       grab.current = null;
@@ -844,6 +863,7 @@ export function Editor({ initialId }: { initialId: string }) {
           onPointerDownCapture={onStagePointerDown}
           onPointerMove={onStagePointerMove}
           onPointerUp={onStagePointerUp}
+          onPointerCancel={onStagePointerUp}
         >
           <div className="ed-paper" style={{ width: paper.w * scale, height: paper.h * scale }}>
             <canvas
@@ -853,11 +873,8 @@ export function Editor({ initialId }: { initialId: string }) {
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
-              onPointerCancel={() => {
-                draft.current = null;
-                grab.current = null;
-                redraw();
-              }}
+              onPointerCancel={cancelPointer}
+              onLostPointerCapture={cancelPointer}
             />
             {selBox && selected !== null && (
               <div
@@ -866,6 +883,8 @@ export function Editor({ initialId }: { initialId: string }) {
                 onPointerDown={(e) => startGrab(e, selected, "move")}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
+                onPointerCancel={cancelPointer}
+                onLostPointerCapture={cancelPointer}
               >
                 <span
                   className="ed-handle"
