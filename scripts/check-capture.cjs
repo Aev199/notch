@@ -98,6 +98,31 @@ async function checkSettings(page) {
   console.log("Shortcuts: startup conflict visible without changing settings; warning tracks registration only");
 }
 
+async function checkStartup(page) {
+  await page.goto("https://notch.test/index.html?delayed");
+  await page.waitForFunction(() => window.snapshotReady && window.updateReady);
+  await page.evaluate(() => {
+    window.testEvent("texts", []);
+    window.testEvent("shelf", [{ id: "new", width: 320, height: 180, thumb: document.createElement("canvas").toDataURL(),
+      path: "new.png", thumb_path: "new.thumb.png", created_at: 1 }]);
+    window.testEvent("files", [{ id: 1, name: "Новый", path: "test/fixture", size: 1, addedAt: 1 }]);
+    window.testEvent("island", { mode: "compact", tab: "clipboard", focus: false });
+    window.updateStatus({ state: "ready", version: "synthetic" });
+    window.snapshotReady();
+    window.updateReady();
+  });
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await page.locator(".full").count(), 0, "Late startup response reopened the panel");
+  await page.evaluate(() => window.testEvent("island", { mode: "open", tab: "clipboard", focus: false }));
+  await page.getByTitle("Настройки — есть обновление", { exact: true }).waitFor();
+  await page.locator(".full:not(.opening) .tabs").waitFor();
+  assert.equal(await page.getByText("Старый текст").count(), 0, "Late snapshot restored removed clipboard text");
+  assert.equal(await page.locator(".tab").filter({ hasText: "Файлы" }).locator(".tab-count").count(), 1);
+  await page.getByRole("button", { name: /Полка/ }).first().click();
+  await page.locator(".tile[data-drop=new]").waitFor();
+  console.log("Startup: late data cannot restore cleared history, erase incoming items, reopen or lose an update badge");
+}
+
 async function checkHistory(page) {
   await page.goto("https://notch.test/index.html");
   await page.getByTitle("Настройки", { exact: true }).waitFor();
@@ -597,6 +622,7 @@ async function check(browser) {
       }
     };
     let frame = 0;
+    const delayed = new URLSearchParams(location.search).has("delayed");
     const conflict = new URLSearchParams(location.search).has("conflict");
     window.hotkeyStatus = (payload) => emit("hotkey-status", payload);
     window.updateStatus = (payload) => emit("update", payload);
@@ -622,8 +648,10 @@ async function check(browser) {
           case "get_settings":
             return { animations: true };
           case "snapshot":
+            if (delayed) await new Promise((done) => { window.snapshotReady = done; });
             return {
-              mode: "open", texts: [], shelf: [], files: [], autostart: false, dataDir: "test",
+              mode: "open", shelf: [], files: [], autostart: false, dataDir: "test",
+              texts: delayed ? [{ id: 7, text: "Старый текст", copied_at: 7, pinned: false }] : [],
               hotkeyIssue: conflict ? "сочетание «PrintScreen» занято другой программой" : null,
               settings: {
                 provider: "google", animations: true, capturePrintscreen: conflict, captureImages: true,
@@ -632,6 +660,7 @@ async function check(browser) {
               },
             };
           case "update_info":
+            if (delayed) await new Promise((done) => { window.updateReady = done; });
             return { version: "0.1.41", status: { state: "idle" }, hasPrevious: false };
           case "clipboard_text":
             return new Promise((resolve) => { window.pendingRead = resolve; });
@@ -752,6 +781,7 @@ async function check(browser) {
   };
 
   await checkSettings(page);
+  await checkStartup(page);
   await checkHistory(page);
   await checkTranslation(page);
   await checkShelf(page);

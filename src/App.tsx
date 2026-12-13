@@ -54,15 +54,15 @@ const TABS: { id: Exclude<Tab, "settings">; title: string }[] = [
 const PROVIDER_NAMES = { offline: "офлайн", google: "Google", deepl: "DeepL", llm: "локальная модель" } as const;
 
 export default function App() {
-  const [mode, setMode] = useState<Mode>("compact");
+  const [mode = "compact", setMode] = useState<Mode>();
   const [tab, setTab] = useState<Tab>("shelf");
-  const [texts, setTexts] = useState<TextEntry[]>([]);
-  const [shelf, setShelf] = useState<ShelfItem[]>([]);
-  const [files, setFiles] = useState<FileEntry[]>([]);
+  const [texts = [], setTexts] = useState<TextEntry[]>();
+  const [shelf = [], setShelf] = useState<ShelfItem[]>();
+  const [files = [], setFiles] = useState<FileEntry[]>();
   // Bumped when the history hotkey puts the caret into the clipboard search.
   const [clipFocus, setClipFocus] = useState(0);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<Pick<Snapshot, "fileIcon" | "dataDir"> | null>(null);
   const [hotkeyIssue, setHotkeyIssue] = useState<string | null>();
   const [autostart, setAutostart] = useState(false);
   const [incoming, setIncoming] = useState<Incoming | null>(null);
@@ -96,17 +96,18 @@ export default function App() {
   useEffect(() => {
     void api.setIslandSize(SIZES.open.width, SIZES.open.height);
     let warm: number | undefined;
-    void api.updateInfo().then((i) => setUpdate(i.status)).catch(() => {});
+    void api.updateInfo().then((i) => setUpdate((current) => current ?? i.status)).catch(() => {});
     void api.snapshot().then((s) => {
-      setSnapshot(s);
-      // A live registration result takes precedence over a late snapshot.
+      // Keep just the paths. Live events, including an empty history,
+      // take precedence over a late initial snapshot.
+      setSnapshot({ fileIcon: s.fileIcon, dataDir: s.dataDir });
       setHotkeyIssue((current) => current === undefined ? s.hotkeyIssue : current);
       setSettings(s.settings);
-      setTexts(s.texts);
-      setShelf(s.shelf);
-      setFiles(s.files);
+      setTexts((current) => current ?? s.texts);
+      setShelf((current) => current ?? s.shelf);
+      setFiles((current) => current ?? s.files);
       setAutostart(s.autostart);
-      setMode(s.mode);
+      setMode((current) => current ?? s.mode);
       if (s.settings.provider === "offline") {
         // Load the engine and both models in the background so the first
         // double Ctrl+C is answered right away.
