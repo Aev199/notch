@@ -68,7 +68,12 @@ async function check(browser) {
             return;
           }
           case "capture_close":
+            return;
           case "capture_text":
+            if (window.failTextCopy) {
+              const label = args.translate ? "Перевести" : "Текст";
+              throw "Текст распознан, но не скопирован в буфер. Повторите «" + label + "».";
+            }
             return;
           case "shelf_copy":
             window.retried.push(args.id);
@@ -130,6 +135,26 @@ async function check(browser) {
   await waitFor("capture_text");
   assert.deepEqual(await calls(), ["capture_image", "capture_show", "ocr_png", "capture_text"]);
   console.log("Capture: cancelled and current OCR, failure isolation, repeated Escape, reopen OK");
+
+  for (const label of ["Текст", "Перевести"]) {
+    await reopen();
+    await select();
+    const action = page.getByRole("button", { name: label, exact: true });
+    for (const fail of [true, false]) {
+      await page.evaluate((fail) => { window.failTextCopy = fail; window.ocr = null; }, fail);
+      await action.click();
+      await page.waitForFunction(() => window.ocr);
+      await page.evaluate(() => window.ocr.resolve({ text: "Результат" }));
+      if (fail) {
+        await page.getByRole("alert").waitFor();
+        assert.ok((await page.getByRole("alert").textContent()).includes("«" + label + "»"));
+        assert.equal(await page.locator(".cap-size").textContent(), "420x220");
+        assert.ok(await action.isEnabled());
+      }
+    }
+    assert.deepEqual(await calls(), ["capture_image", "capture_show", "ocr_png", "capture_text", "ocr_png", "capture_text"]);
+  }
+  console.log("OCR: refused clipboard keeps the region and offers the correct action for retry");
 
   await reopen();
   await select();

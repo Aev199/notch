@@ -181,8 +181,13 @@ pub async fn capture_close(app: AppHandle) -> Result<(), String> {
 /// history; with `translate` the translator opens with it instead.
 #[tauri::command]
 pub async fn capture_text(text: String, translate: bool, app: AppHandle, state: tauri::State<'_, Shared>) -> Result<(), String> {
+    // A busy clipboard is recoverable. Leave the area open and avoid a
+    // history / translation side effect until writing the text succeeds.
+    clip::write_text(&state, &text).map_err(|_| {
+        let action = if translate { "Перевести" } else { "Текст" };
+        format!("Текст распознан, но не скопирован в буфер. Повторите «{action}».")
+    })?;
     dismiss(&app);
-    clip::write_text(&state, &text)?;
     lock(&state.texts).push(&text, state::now_ms());
     state.persist_texts();
     state::emit_texts(&app);
