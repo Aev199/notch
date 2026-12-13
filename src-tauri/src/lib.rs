@@ -637,8 +637,14 @@ fn editing_settings_keeps_an_update_check_that_finished_during_registration() {
     std::fs::remove_dir(dir).unwrap();
 }
 
+#[derive(Serialize, Debug)]
+struct SavedSettings {
+    settings: Settings,
+    warning: Option<&'static str>,
+}
+
 #[tauri::command]
-fn save_settings(new: Settings, app: AppHandle, state: State<'_, Shared>) -> Result<Settings, String> {
+fn save_settings(new: Settings, app: AppHandle, state: State<'_, Shared>) -> Result<SavedSettings, String> {
     let new = new.checked_for_save()?;
     // Only publish the final outcome, including a rollback. Saving unrelated
     // settings never re-registers shortcuts and must not erase a warning.
@@ -654,14 +660,14 @@ fn save_settings(new: Settings, app: AppHandle, state: State<'_, Shared>) -> Res
     let new = saved?;
     lock(&state.texts).set_limit(new.text_limit);
     lock(&state.shelf).set_limit(new.shelf_limit);
-    state.persist_texts();
+    let warning = state.try_persist_texts().err();
     state::emit_texts(&app);
     state::emit_shelf(&app);
     // The monitor option takes effect at once, not on the next slow tick.
     overlay::place_window(&app);
     // The editor and capture windows follow along (animations).
     let _ = app.emit("settings", &new);
-    Ok(new)
+    Ok(SavedSettings { settings: new, warning })
 }
 
 #[tauri::command]

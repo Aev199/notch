@@ -171,7 +171,7 @@ export const api = {
   clipboardText: () => invoke<string | null>("clipboard_text"),
   /** Just the settings (the snapshot also carries every thumbnail). */
   getSettings: () => invoke<Settings>("get_settings"),
-  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { new: settings }),
+  saveSettings: (settings: Settings) => invoke<{ settings: Settings; warning: string | null }>("save_settings", { new: settings }),
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   quit: () => invoke("quit"),
   filesRemove: (id: number) => invoke("files_remove", { id }),

@@ -33,6 +33,7 @@ function validLimit(key: Limit, value: number) {
 export function SettingsPanel({ settings, hotkeyIssue, autostart, dataDir, onSaved, onAutostart }: Props) {
   const [draft, setDraft] = useState(settings);
   const [saving, setSaving] = useState(false);
+  const [retryHistory, setRetryHistory] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => setDraft(settings), [settings]);
@@ -55,16 +56,17 @@ export function SettingsPanel({ settings, hotkeyIssue, autostart, dataDir, onSav
   } else if (hotkeyIssue && !saving && (!status || status.ok)) {
     feedback = { ok: false, text: `${status?.ok ? "Сохранено. " : ""}Неактивно: ${hotkeyIssue}` };
   }
-  const changed = JSON.stringify(values) !== JSON.stringify(settings);
+  const changed = retryHistory || JSON.stringify(values) !== JSON.stringify(settings);
 
   const save = async () => {
     if (!changed || invalid || saving) return;
     setSaving(true);
     setStatus(null);
     try {
-      const saved = await api.saveSettings(values);
+      const { settings: saved, warning } = await api.saveSettings(values);
       onSaved(saved);
-      setStatus({ ok: true, text: "Сохранено" });
+      setRetryHistory(!!warning);
+      setStatus(warning ? { ok: false, text: `Настройки сохранены. ${warning}` } : { ok: true, text: "Сохранено" });
     } catch (e) {
       setStatus({ ok: false, text: errorText(e) });
     } finally {

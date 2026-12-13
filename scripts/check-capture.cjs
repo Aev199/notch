@@ -64,6 +64,26 @@ async function checkSettings(page) {
   await page.getByText("Сохранено", { exact: true }).waitFor();
   console.log("Settings: empty, out-of-range and fractional limits cannot prune the shelf or history");
 
+  const persist = page.getByRole("checkbox", { name: /Хранить историю текста/ });
+  await persist.check();
+  await save.click();
+  await page.evaluate(() => window.saving.resolve(window.saving.settings));
+  await page.getByText("Сохранено", { exact: true }).waitFor();
+  await persist.uncheck();
+  await save.click();
+  await page.evaluate(() => window.saving.resolve(window.saving.settings, "Не удалось удалить файл истории."));
+  await problem.waitFor();
+  assert.match(await problem.textContent(), /сохранены.*не удалось удалить файл истории/i);
+  assert.equal(await persist.isChecked(), false);
+  assert.equal(await save.isEnabled(), true, "Cannot retry the refused cleanup without changing settings");
+  await save.click();
+  assert.equal(await page.evaluate(() => window.saving.settings.persistTextHistory), false);
+  await page.evaluate(() => window.saving.resolve(window.saving.settings));
+  await page.getByText("Сохранено", { exact: true }).waitFor();
+  assert.equal(await problem.count(), 0);
+  assert.equal(await save.isDisabled(), true);
+  console.log("Settings: partial save is visible, history remains disabled and cleanup can be retried");
+
   // Desired PrintScreen binding on disk, refused by the native registrar.
   await page.goto("https://notch.test/index.html?conflict=1");
   const gear = page.getByTitle(/^Настройки/);
@@ -844,7 +864,9 @@ async function check(browser) {
           case "set_island_size":
             return;
           case "save_settings":
-            return new Promise((resolve, reject) => { window.saving = { resolve, reject, settings: args.new }; });
+            return new Promise((resolve, reject) => {
+              window.saving = { resolve: (settings, warning = null) => resolve({ settings, warning }), reject, settings: args.new };
+            });
           case "capture_image": {
             const raw = new ArrayBuffer(8 + innerWidth * innerHeight * 4);
             new Uint32Array(raw, 0, 2).set([innerWidth, innerHeight]);

@@ -113,6 +113,10 @@ impl App {
     /// Saves pinned entries (always) and the whole text history (only if the
     /// user asked for it; otherwise no history file is left behind).
     pub fn persist_texts(&self) {
+        let _ = self.try_persist_texts();
+    }
+
+    pub fn try_persist_texts(&self) -> Result<(), &'static str> {
         // Serialize before taking the snapshot. An older clipboard event
         // must not put the history file back after the user opted out.
         let _writing = lock(&self.history_write);
@@ -121,20 +125,29 @@ impl App {
             let texts = lock(&self.texts);
             (texts.pinned().cloned().collect(), if persist_all { texts.entries().to_vec() } else { Vec::new() })
         };
+        let remove = |path: &PathBuf| match std::fs::remove_file(path) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
         let pins = self.data_dir.join(PINS_FILE);
-        if pinned.is_empty() {
-            let _ = std::fs::remove_file(pins);
-        } else if let Ok(json) = serde_json::to_vec_pretty(&pinned) {
-            let _ = write_atomic(&pins, &json);
-        }
+        let pins_saved = if pinned.is_empty() {
+            remove(&pins)
+        } else {
+            serde_json::to_vec_pretty(&pinned).is_ok_and(|json| write_atomic(&pins, &json).is_ok())
+        };
+        // A problem saving pins must not prevent deleting an opted-out history.
         let path = self.history_path();
         if persist_all {
-            if let Ok(json) = serde_json::to_vec(&all) {
-                let _ = write_atomic(&path, &json);
+            if !serde_json::to_vec(&all).is_ok_and(|json| write_atomic(&path, &json).is_ok()) {
+                return Err("Не удалось записать историю.");
             }
-        } else if path.exists() {
-            let _ = std::fs::remove_file(path);
+        } else if !remove(&path) {
+            return Err("Не удалось удалить файл истории.");
         }
+        if !pins_saved {
+            return Err("Не удалось обновить закреплённые записи на диске.");
+        }
+        Ok(())
     }
 
     pub fn files_path(&self) -> PathBuf {
