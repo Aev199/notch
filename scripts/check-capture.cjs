@@ -198,6 +198,17 @@ async function checkHistory(page) {
   }
   assert.deepEqual(await pasted(), [20, 50, 10, 50, 50]);
   console.log("History: pin, delete and clear failures reach the user without a paste");
+
+  const clear = page.getByRole("button", { name: "Очистить", exact: true });
+  const pin = { id: 77, text: "Закреплённая запись", copied_at: 77, pinned: true };
+  await page.evaluate((pin) => window.testEvent("texts", [pin]), pin);
+  await page.getByText(pin.text, { exact: true }).waitFor();
+  assert.equal(await clear.isDisabled(), true, "Clear remained clickable even though every text was pinned");
+  await page.evaluate((pin) => window.testEvent("texts", [pin, { ...pin, id: 78, text: "Другой текст", pinned: false }]), pin);
+  await page.getByText("Другой текст", { exact: true }).waitFor();
+  assert.equal(await clear.isEnabled(), true);
+  assert.match(await clear.getAttribute("title"), /незакреплённые/);
+  console.log("Clipboard: no empty clear command for pinned-only history; a normal item re-enables it");
 }
 
 async function checkTranslation(page) {

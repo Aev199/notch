@@ -256,7 +256,12 @@ export default function App() {
                     </button>
                   )}
                   {tab === "clipboard" && texts.length > 0 && (
-                    <button className="btn" onClick={() => void api.clearEntries().catch((e) => showError(errorText(e)))}>
+                    <button
+                      className="btn"
+                      disabled={texts.every((entry) => entry.pinned)}
+                      title="Удалить все незакреплённые записи, в том числе скрытые поиском"
+                      onClick={() => void api.clearEntries().catch((e) => showError(errorText(e)))}
+                    >
                       Очистить
                     </button>
                   )}
