@@ -79,6 +79,7 @@ export function Editor({ initialId }: { initialId: string }) {
   const [text, setText] = useState<TextDraft | null>(null);
   const [status, setStatus] = useState<{ message: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const writing = useRef(false);
   // Side panel: text found on the picture and its translation.
   const [panel, setPanel] = useState(false);
   const [ocrText, setOcrText] = useState("");
@@ -378,6 +379,10 @@ export function Editor({ initialId }: { initialId: string }) {
   };
 
   const output = async (action: "save" | "copy") => {
+    // A live crop is not yet in the export list. Keyboard shortcuts also
+    // bypass the disabled buttons and must obey the same pending write.
+    if (!img || draft.current || grab.current || writing.current) return;
+    writing.current = true;
     setBusy(true);
     try {
       const png = await exportPng();
@@ -387,6 +392,7 @@ export function Editor({ initialId }: { initialId: string }) {
     } catch (e) {
       failure(e);
     } finally {
+      writing.current = false;
       setBusy(false);
     }
   };
@@ -593,10 +599,10 @@ export function Editor({ initialId }: { initialId: string }) {
         redoOne();
       } else if (ctrl && e.code === "KeyS") {
         e.preventDefault();
-        void output("save");
+        if (!e.repeat) void output("save");
       } else if (ctrl && e.code === "KeyC") {
         e.preventDefault();
-        void output("copy");
+        if (!e.repeat) void output("copy");
       } else if (ctrl && e.code === "KeyV") {
         e.preventDefault();
         void pasteFromClipboard();

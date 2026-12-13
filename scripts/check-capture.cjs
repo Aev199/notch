@@ -251,6 +251,40 @@ async function checkEditor(page) {
   assert.equal(await status.getAttribute("role"), "status");
   assert.notEqual(await status.evaluate((el) => getComputedStyle(el).color), state.color);
   console.log("Editor: failure visible and distinct from success at 640×420; retry succeeds");
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await open();
+  const canvas = page.locator(".ed-canvas");
+  await page.getByTitle("Обрезать (C)").click();
+  const bounds = await canvas.boundingBox();
+  const drag = async (delta = 0) => {
+    await page.mouse.move(bounds.x + 60, bounds.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 180 + delta, bounds.y + 130, { steps: 3 });
+  };
+  const sizes = () => page.evaluate(() => window.saved);
+  await drag();
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+s");
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.deepEqual(await sizes(), [], "Unfinished editor crop exported the entire screenshot");
+  await page.mouse.up();
+  await page.getByText("120×90", { exact: true }).waitFor();
+  await page.evaluate(() => { window.slowOutput = true; });
+  await page.keyboard.press("Control+c");
+  await page.waitForFunction(() => window.finishOutput);
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+s");
+  await page.evaluate(() => { window.slowOutput = false; window.finishOutput(); });
+  await page.getByText("Скопировано в буфер").waitFor();
+  assert.deepEqual(await sizes(), [[120, 90]], "Hotkeys duplicated an output in progress");
+  await drag(50);
+  await canvas.dispatchEvent("pointercancel", { pointerId: await page.evaluate(() => window.pointer) });
+  await page.mouse.up();
+  await page.keyboard.press("Control+s");
+  await page.waitForFunction(() => window.calls.includes("plugin:window|close"));
+  assert.deepEqual(await sizes(), [[120, 90], [120, 90]]);
+  console.log("Editor: no output mid-crop; export once at 120×90; cancellation keeps the prior crop");
 }
 
 async function check(browser) {
@@ -386,6 +420,7 @@ async function check(browser) {
           case "editor_result": {
             const png = new DataView(args.buffer, args.byteOffset, args.byteLength);
             window.saved.push([png.getUint32(16), png.getUint32(20)]);
+            if (window.slowOutput) await new Promise((done) => { window.finishOutput = done; });
             if (window.failSave && location.search.includes("editor=")) throw "Ошибка записи: " + "а".repeat(200);
             if (window.failSave) throw "Нет места на диске: " + "очень-длинное-имя-".repeat(4);
             return window.failCopy ? "shot-123" : null;
