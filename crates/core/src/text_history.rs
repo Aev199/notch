@@ -73,6 +73,19 @@ pub fn normalize(raw: &str) -> String {
 }
 
 impl TextHistory {
+    // Identifiers cross the WebView bridge as JavaScript numbers.
+    const MAX_ID: u64 = (1 << 53) - 1;
+
+    fn allocate_id(&mut self) -> u64 {
+        loop {
+            let id = self.next_id.max(1);
+            self.next_id = if id >= Self::MAX_ID { 1 } else { id + 1 };
+            if id <= Self::MAX_ID && self.get(id).is_none() {
+                return id;
+            }
+        }
+    }
+
     pub fn new(limit: usize) -> Self {
         Self { entries: Vec::new(), next_id: 1, limit: limit.max(1) }
     }
@@ -117,8 +130,7 @@ impl TextHistory {
             self.entries.insert(0, entry);
             return true;
         }
-        let id = self.next_id.max(1);
-        self.next_id = id + 1;
+        let id = self.allocate_id();
         self.entries.insert(0, TextEntry { id, text, copied_at: now_ms, pinned: false });
         self.enforce_limit();
         true
@@ -167,12 +179,19 @@ impl TextHistory {
     /// with the same text are kept once (pinned wins).
     pub fn restore(entries: Vec<TextEntry>, limit: usize) -> Self {
         let mut history = Self::new(limit);
-        history.next_id = entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
-        for entry in entries {
+        history.next_id = entries.iter().map(|e| e.id).filter(|&id| id <= Self::MAX_ID).max().unwrap_or(0) + 1;
+        for mut entry in entries {
             let key = normalize(&entry.text);
             match history.entries.iter_mut().find(|e| normalize(&e.text) == key) {
                 Some(existing) => existing.pinned |= entry.pinned,
-                None => history.entries.push(entry),
+                None => {
+                    // Pins and history are separate snapshots; a failed write
+                    // can leave different fragments with the same ID.
+                    if !(1..=Self::MAX_ID).contains(&entry.id) || history.get(entry.id).is_some() {
+                        entry.id = history.allocate_id();
+                    }
+                    history.entries.push(entry);
+                }
             }
         }
         history.entries.sort_by_key(|e| std::cmp::Reverse(e.copied_at));
@@ -256,6 +275,35 @@ mod tests {
         assert_eq!(texts, ["4", "3", "2"]);
         h.set_limit(1);
         assert_eq!(h.entries().len(), 1);
+    }
+
+    #[test]
+    fn restored_pins_and_recent_items_cannot_share_an_action_target() {
+        let pin = TextEntry { id: 7, text: "pinned".into(), copied_at: 1, pinned: true };
+        let other = TextEntry { id: 7, text: "recent".into(), copied_at: 2, pinned: false };
+        let mut history = TextHistory::restore(vec![pin.clone(), other], 5);
+        assert_eq!(history.get(7), Some(&pin));
+        let recent = history.latest().unwrap().id;
+        assert_ne!(recent, 7);
+        assert!(history.remove(recent));
+        assert_eq!(history.entries(), &[pin]);
+        history.push("next", 3);
+        assert_ne!(history.latest().unwrap().id, recent);
+    }
+
+    #[test]
+    fn broken_ids_are_repaired_before_they_reach_javascript() {
+        let max = (1_u64 << 53) - 1;
+        let entries = [1, 0, max, max + 1, u64::MAX].into_iter()
+            .map(|id| TextEntry { id, text: id.to_string(), copied_at: 1, pinned: false })
+            .collect();
+        let mut history = TextHistory::restore(entries, 10);
+        history.push("next", 2);
+        assert_eq!(history.entries().len(), 6);
+        for item in history.entries() {
+            assert!((1..=max).contains(&item.id));
+            assert_eq!(history.get(item.id), Some(item));
+        }
     }
 
     #[test]
