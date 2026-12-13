@@ -552,18 +552,50 @@ fn files_reveal(id: u64, app: AppHandle, state: State<'_, Shared>) -> Result<(),
     Ok(())
 }
 
+/// Registration is provisional until the settings file is committed. The
+/// hotkey dispatcher still uses the old settings on either kind of failure.
+fn save_with_hotkeys(
+    old: &Settings,
+    new: &Settings,
+    path: &std::path::Path,
+    mut register: impl FnMut(&Settings) -> Vec<String>,
+) -> Result<(), String> {
+    if hotkeys(new) == hotkeys(old) {
+        return new.save(path);
+    }
+    let errors = register(new);
+    let result = if errors.is_empty() { new.save(path) } else { Err(errors.join("; ")) };
+    result.map_err(|reason| {
+        let restore = register(old);
+        if restore.is_empty() {
+            reason
+        } else {
+            format!("{reason}. Не все прежние сочетания восстановлены: {}", restore.join("; "))
+        }
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn failed_settings_write_restores_the_previous_shortcuts() {
+    let old = Settings { capture_printscreen: false, ..Settings::default() };
+    let new = Settings { capture_printscreen: true, ..old.clone() };
+    // An executable is never a directory. No live settings file is touched.
+    let path = std::env::current_exe().unwrap().join(SETTINGS_FILE);
+    let mut attempts = Vec::new();
+    let result = save_with_hotkeys(&old, &new, &path, |s| {
+        attempts.push(s.capture_printscreen);
+        Vec::new()
+    });
+    assert!(result.is_err());
+    assert_eq!(attempts, [true, false]);
+}
+
 #[tauri::command]
 fn save_settings(new: Settings, app: AppHandle, state: State<'_, Shared>) -> Result<Settings, String> {
     let new = new.sanitized();
     let old = lock(&state.settings).clone();
-    if hotkeys(&new) != hotkeys(&old) {
-        let errors = register_hotkeys(&app, &new);
-        if !errors.is_empty() {
-            let _ = register_hotkeys(&app, &old);
-            return Err(errors.join("; "));
-        }
-    }
-    new.save(&state.data_dir.join(SETTINGS_FILE))?;
+    save_with_hotkeys(&old, &new, &state.data_dir.join(SETTINGS_FILE), |s| register_hotkeys(&app, s))?;
     lock(&state.texts).set_limit(new.text_limit);
     lock(&state.shelf).set_limit(new.shelf_limit);
     *lock(&state.settings) = new.clone();
