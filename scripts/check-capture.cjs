@@ -98,6 +98,47 @@ async function checkSettings(page) {
   console.log("Shortcuts: startup conflict visible without changing settings; warning tracks registration only");
 }
 
+async function checkHistory(page) {
+  await page.goto("https://notch.test/index.html");
+  await page.getByTitle("Настройки", { exact: true }).waitFor();
+  const search = page.getByPlaceholder("Поиск", { exact: true });
+  const entries = (ids) => page.evaluate((ids) => window.testEvent("texts",
+    ids.map((id) => ({ id, text: "Текст " + id, copied_at: id, pinned: false }))
+  ), ids);
+  const hotkey = () => page.evaluate(() => window.testEvent("island", { tab: "clipboard", mode: "open", focus: true }));
+  const pasted = () => page.evaluate(() => window.pasted);
+  await entries([30, 20, 10]);
+  await hotkey();
+  await page.waitForFunction(() => document.activeElement?.placeholder === "Поиск");
+  await search.press("ArrowDown");
+  assert.equal(await page.locator(".clip.selected .clip-text").textContent(), "Текст 20");
+  await entries([40, 30, 20, 10]);
+  await page.getByText("Текст 40", { exact: true }).waitFor();
+  await search.press("Enter");
+  assert.deepEqual(await pasted(), [20], "Live update retargeted the selected clipboard entry");
+  await entries([50, 40, 30, 10]);
+  await page.getByText("Текст 20", { exact: true }).waitFor({ state: "detached" });
+  await search.press("Enter");
+  assert.deepEqual(await pasted(), [20], "A vanished row must not paste its replacement");
+  assert.equal(await page.locator(".clip.selected").count(), 0);
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  assert.deepEqual(await pasted(), [20, 50]);
+  await search.fill("10");
+  await search.press("Enter");
+  await search.press("Escape");
+  await search.press("Enter");
+  await search.press("ArrowDown");
+  await hotkey();
+  await page.waitForFunction(() => document.querySelector(".clip.selected .clip-text")?.textContent === "Текст 50");
+  await entries([60, 50, 40, 30, 10]);
+  await page.getByText("Текст 60", { exact: true }).waitFor();
+  await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await search.press("Enter");
+  assert.deepEqual(await pasted(), [20, 50, 10, 50, 50]);
+  console.log("History: reordering preserves the target; removing it requires a fresh selection");
+}
+
 async function check(browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.setDefaultTimeout(5000);
@@ -124,6 +165,8 @@ async function check(browser) {
     window.hotkeyStatus = (payload) => emit("hotkey-status", payload);
     window.updateStatus = (payload) => emit("update", payload);
     window.animationMode = (animations) => emit("settings", { animations });
+    window.testEvent = emit;
+    window.pasted = [];
     window.calls = [];
     window.saved = [];
     window.addEventListener("pointerdown", (e) => { window.pointer = e.pointerId; });
@@ -153,6 +196,9 @@ async function check(browser) {
             };
           case "update_info":
             return { version: "0.1.41", status: { state: "idle" }, hasPrevious: false };
+          case "paste_entry":
+            window.pasted.push(args.id);
+            return;
           case "begin_input":
           case "set_island_size":
             return;
@@ -227,6 +273,7 @@ async function check(browser) {
   };
 
   await checkSettings(page);
+  await checkHistory(page);
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("https://notch.test/index.html?capture=1");
   await waitFor("capture_show");

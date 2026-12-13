@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ROW } from "../lib/anim";
 import { api, errorText, previewText, timeAgo, type TextEntry } from "../lib/api";
@@ -22,23 +22,20 @@ const memory = { handledFocus: 0 };
 
 export function Clipboard({ entries, focusSeq, onError, onNotice }: Props) {
   const [query, setQuery] = useState("");
-  // Row picked with the arrow keys; Enter pastes it.
-  const [selected, setSelected] = useState(0);
+  // History is live: a new copy, pin or removal can move a different
+  // fragment into the same slot before the user presses Enter.
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
   // Opened by the hotkey: a fresh search with the caret in it.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (focusSeq === memory.handledFocus) return;
     memory.handledFocus = focusSeq;
     setQuery("");
-    setSelected(0);
+    setSelectedId(null);
     search.current?.focus();
   }, [focusSeq]);
-
-  useEffect(() => {
-    list.current?.querySelector(".clip.selected")?.scrollIntoView({ block: "nearest" });
-  }, [selected]);
 
   const shown = useMemo(() => {
     const q = fold(query.trim());
@@ -49,6 +46,16 @@ export function Clipboard({ entries, focusSeq, onError, onNotice }: Props) {
 
   // The arrow-key row is marked only while the keyboard is in the search field.
   const [keyboard, setKeyboard] = useState(false);
+  const selected = selectedId === null ? 0 : shown.findIndex((entry) => entry.id === selectedId);
+  const row = shown[selected];
+  useLayoutEffect(() => {
+    if (!keyboard || !row) return;
+    // Anchor even the initial result. If it vanishes, require an arrow,
+    // a new query or the history hotkey instead of pasting its neighbour.
+    if (selectedId === null) setSelectedId(row.id);
+    list.current?.querySelector(".clip.selected")?.scrollIntoView({ block: "nearest" });
+  }, [keyboard, selected, selectedId, row]);
+
   // The text being sent to a Papka project.
   const [sending, setSending] = useState<TextEntry | null>(null);
 
@@ -74,25 +81,27 @@ export function Clipboard({ entries, focusSeq, onError, onNotice }: Props) {
           spellCheck={false}
           onChange={(e) => {
             setQuery(e.target.value);
-            setSelected(0);
+            setSelectedId(null);
           }}
           onKeyDown={(e) => {
-            const row = shown[Math.min(selected, shown.length - 1)];
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Enter" && row) {
               e.preventDefault();
               paste(row.id);
             } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               const step = e.key === "ArrowDown" ? 1 : -1;
-              setSelected((i) => Math.max(0, Math.min(shown.length - 1, Math.min(i, shown.length - 1) + step)));
+              const next = Math.max(0, Math.min(shown.length - 1, selected + step));
+              setSelectedId(shown[next]?.id ?? null);
             } else if (e.key === "Escape" && query) {
               // First Esc clears the search, the second one closes the island.
               e.stopPropagation();
               setQuery("");
+              setSelectedId(null);
             }
           }}
         />
-        {(query || keyboard) && <span className="dim">{shown.length ? `${query ? `${shown.length} · ` : ""}↑↓ · Enter — вставить` : "ничего"}</span>}
+        {(query || keyboard) && <span className="dim">{!shown.length ? "ничего" : !row ? "Запись удалена · ↑↓ выбрать" : `${query ? `${shown.length} · ` : ""}↑↓ · Enter — вставить`}</span>}
       </label>
       <motion.div layoutScroll className="clips" ref={list}>
         <AnimatePresence initial={false}>
@@ -100,7 +109,7 @@ export function Clipboard({ entries, focusSeq, onError, onNotice }: Props) {
           <motion.div
             key={entry.id}
             {...ROW}
-            className={`clip${entry.pinned ? " pinned" : ""}${keyboard && index === Math.min(selected, shown.length - 1) ? " selected" : ""}`}
+            className={`clip${entry.pinned ? " pinned" : ""}${keyboard && index === selected ? " selected" : ""}`}
             role="button"
             tabIndex={-1}
             title="Клик — скопировать и свернуть"
