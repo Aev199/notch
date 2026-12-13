@@ -343,6 +343,11 @@ mod imp {
         }
     }
 
+    /// Zero means the clipboard revision cannot be established.
+    pub fn clipboard_sequence() -> u32 {
+        unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+    }
+
     /// Password managers mark secrets with these formats; such clipboard
     /// content must not be recorded.
     pub fn clipboard_marked_private() -> bool {
@@ -704,6 +709,9 @@ mod imp {
     pub fn force_foreground(_: isize) {}
     pub fn send_paste() -> bool {
         false
+    }
+    pub fn clipboard_sequence() -> u32 {
+        0
     }
     pub fn clipboard_marked_private() -> bool {
         false

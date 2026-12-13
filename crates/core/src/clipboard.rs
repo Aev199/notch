@@ -7,6 +7,21 @@
 //! rich-text data, the program's private formats), while a screenshot or a
 //! browser's "Copy image" carries only image formats (and maybe HTML).
 
+/// Only a stable, public clipboard revision may reach history, the shelf
+/// or a translator. Rendering a delayed format may itself change the
+/// revision. In that case discard this read rather than guessing its owner.
+pub fn read_public<T>(
+    expected: u32,
+    mut public_revision: impl FnMut() -> Option<u32>,
+    read: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if expected == 0 || public_revision() != Some(expected) {
+        return None;
+    }
+    let value = read()?;
+    (public_revision() == Some(expected)).then_some(value)
+}
+
 /// Standard clipboard format ids that mean "a document object was copied".
 const OBJECT_IDS: [u32; 4] = [
     3,  // CF_METAFILEPICT
@@ -113,6 +128,23 @@ mod tests {
     const CF_DIB: u32 = 8;
     const CF_DIBV5: u32 = 17;
     const CF_UNICODETEXT: u32 = 13;
+
+    #[test]
+    fn stale_or_private_clipboard_is_not_read() {
+        for current in [None, Some(0), Some(8)] {
+            assert_eq!(read_public(7, || current, || panic!("must not read")), None::<u8>);
+        }
+        assert_eq!(read_public(0, || Some(0), || panic!("unknown revision")), None::<u8>);
+    }
+
+    #[test]
+    fn clipboard_must_stay_public_and_unchanged_during_read() {
+        for current in [None, Some(0), Some(8), Some(7)] {
+            let mut checks = [Some(7), current].into_iter();
+            let result = read_public(7, || checks.next().unwrap(), || Some("synthetic"));
+            assert_eq!(result, (current == Some(7)).then_some("synthetic"));
+        }
+    }
 
     #[test]
     fn screenshots_and_browser_images_go_to_the_shelf() {

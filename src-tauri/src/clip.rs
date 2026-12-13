@@ -3,7 +3,7 @@
 //! to the screenshot shelf.
 
 use clipboard_master::{CallbackResult, ClipboardHandler, Master};
-use notch_core::clipboard::take_image;
+use notch_core::clipboard::{read_public, take_image};
 use notch_core::shelf;
 use notch_core::text_history::normalize;
 use std::io;
@@ -44,6 +44,10 @@ impl ClipboardHandler for Handler {
     }
 }
 
+fn public_sequence() -> Option<u32> {
+    (!win::clipboard_marked_private()).then(win::clipboard_sequence)
+}
+
 impl Handler {
     fn handle(&mut self) {
         let shared = self.app.state::<Shared>().inner().clone();
@@ -51,9 +55,7 @@ impl Handler {
         if now < shared.ignore_clipboard_until.load(Ordering::Relaxed) {
             return;
         }
-        if win::clipboard_marked_private() {
-            return;
-        }
+        let Some(sequence) = public_sequence() else { return };
         let keyboard = win::copy_keys_down()
             || now.saturating_sub(shared.last_copy_keys.load(Ordering::Relaxed)) < KEYS_RECENT_MS;
         let context_menu = now.saturating_sub(shared.last_right_click.load(Ordering::Relaxed)) < MENU_RECENT_MS;
@@ -68,7 +70,7 @@ impl Handler {
         std::thread::sleep(Duration::from_millis(40));
         let Ok(mut clipboard) = arboard::Clipboard::new() else { return };
 
-        if let Ok(text) = clipboard.get_text() {
+        if let Some(text) = read_public(sequence, public_sequence, || clipboard.get_text().ok()) {
             if !text.trim().is_empty() {
                 self.on_text(&shared, &text, now, keyboard);
                 return;
@@ -85,7 +87,7 @@ impl Handler {
         if !take_image(win::clipboard_owner_exe().as_deref(), &formats) {
             return;
         }
-        if let Ok(img) = clipboard.get_image() {
+        if let Some(img) = read_public(sequence, public_sequence, || clipboard.get_image().ok()) {
             let (w, h) = (img.width as u32, img.height as u32);
             let rgba = img.bytes.into_owned();
             if lock(&shared.shelf).is_duplicate(shelf::fingerprint(w, h, &rgba)) {
@@ -150,9 +152,9 @@ pub fn request_translation(app: &AppHandle, text: String, focus: bool) {
 /// "take from clipboard" button for what the automatic rule skipped).
 pub fn image_to_shelf(app: &AppHandle) -> Result<(), String> {
     let shared = app.state::<Shared>().inner().clone();
-    let img = arboard::Clipboard::new()
-        .and_then(|mut c| c.get_image())
-        .map_err(|_| "в буфере обмена нет картинки".to_string())?;
+    let img = read_public(win::clipboard_sequence(), public_sequence, || {
+        arboard::Clipboard::new().ok()?.get_image().ok()
+    }).ok_or("В буфере обмена нет доступной картинки")?;
     let (w, h) = (img.width as u32, img.height as u32);
     let encoded = shelf::encode(w, h, img.bytes.into_owned())?;
     lock(&shared.shelf).insert(encoded, now_ms())?;
@@ -162,7 +164,9 @@ pub fn image_to_shelf(app: &AppHandle) -> Result<(), String> {
 
 /// Current clipboard text, if any.
 pub fn read_text() -> Option<String> {
-    arboard::Clipboard::new().ok()?.get_text().ok().map(|t| normalize(&t)).filter(|t| !t.is_empty())
+    read_public(win::clipboard_sequence(), public_sequence, || {
+        arboard::Clipboard::new().ok()?.get_text().ok()
+    }).map(|t| normalize(&t)).filter(|t| !t.is_empty())
 }
 
 pub fn write_text(shared: &Shared, text: &str) -> Result<(), String> {
