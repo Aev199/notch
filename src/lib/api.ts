@@ -185,13 +185,20 @@ export const api = {
   captureClose: () => invoke("capture_close"),
   captureText: (text: string, translate: boolean) => invoke("capture_text", { text, translate }),
   papkaProjects: () => invoke<PapkaProjects>("papka_projects"),
-  papkaSendShelf: (id: string, project: string, caption: string) => invoke<string>("papka_send_shelf", { id, project, caption }),
-  papkaSendText: (text: string, project: string, caption: string) => invoke<string>("papka_send_text", { text, project, caption }),
-  papkaSendFile: (id: number, project: string, caption: string) => invoke<string>("papka_send_file", { id, project, caption }),
+  papkaSendShelf: (id: string, target: PapkaProject, caption: string) =>
+    invoke<string>("papka_send_shelf", { id, project: target.id, inbox: target.inbox, caption }),
+  papkaSendText: (text: string, target: PapkaProject, caption: string) =>
+    invoke<string>("papka_send_text", { text, project: target.id, inbox: target.inbox, caption }),
+  papkaSendFile: (id: number, target: PapkaProject, caption: string) =>
+    invoke<string>("papka_send_file", { id, project: target.id, inbox: target.inbox, caption }),
   /** The capture's picture; headers carry ASCII only, so the caption is URI-encoded. */
-  papkaSendCapture: (png: Uint8Array, project: string, caption: string) =>
+  papkaSendCapture: (png: Uint8Array, target: PapkaProject, caption: string) =>
     invoke<string>("papka_send_capture", png, {
-      headers: { "x-papka-project": encodeURIComponent(project), "x-papka-caption": encodeURIComponent(caption) },
+      headers: {
+        "x-papka-project": encodeURIComponent(target.id),
+        "x-papka-inbox": encodeURIComponent(target.inbox),
+        "x-papka-caption": encodeURIComponent(caption),
+      },
     }),
   updateInfo: () => invoke<UpdateInfo>("update_info"),
   updateCheck: () => invoke("update_check"),

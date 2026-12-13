@@ -5,7 +5,7 @@
 // result is exactly what was on screen.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { api, errorText, on } from "../lib/api";
+import { api, errorText, on, type PapkaProject } from "../lib/api";
 import { framesPresented } from "../lib/frames";
 import { animationsOn } from "../lib/motion";
 import { COLORS, DEFAULT_FONT, DEFAULT_WIDTH, render, textPx, unitOf, type Box, type Pt, type Shape } from "../editor/draw";
@@ -397,7 +397,7 @@ export function Capture() {
 
   /** «В проект…»: the picture as «Готово» would make it, into a Papka
    *  project's inbox. The backend closes the window once it is written. */
-  const sendToProject = async (project: string, caption: string) => {
+  const sendToProject = async (project: PapkaProject, caption: string) => {
     // Busy like «Готово»: no second way out while this one is on its way.
     if (drag.current) throw new Error("Завершите выделение области");
     if (closing.current || busy) throw new Error("Снимок уже закрывается");

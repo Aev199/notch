@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use notch_core::papka::{self, Payload, Project, Source};
+use notch_core::papka::{self, Payload, Source};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
@@ -31,16 +31,9 @@ fn registry() -> PathBuf {
     papka::registry_path(&base)
 }
 
-fn project(id: &str) -> Result<Project, String> {
-    papka::projects(&registry())?
-        .into_iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| "Проекта больше нет в списке Papka: выберите другой".to_string())
-}
-
 /// Writes the entry and remembers the project for next time.
-fn send(state: &Shared, id: &str, payload: Payload<'_>, caption: &str, source: &Source) -> Result<String, String> {
-    let project = project(id)?;
+fn send(state: &Shared, id: &str, inbox: &str, payload: Payload<'_>, caption: &str, source: &Source) -> Result<String, String> {
+    let project = papka::destination(&registry(), id, inbox)?;
     papka::send(&project, payload, caption, source, papka::local_now())?;
     papka::remember_project(&state.data_dir, id);
     Ok(project.name)
@@ -83,7 +76,7 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The capture window's picture (raw PNG). Headers: `x-papka-project` and
+/// The capture window's picture (raw PNG). Headers: `x-papka-project`, `x-papka-inbox` and
 /// `x-papka-caption` (URI-encoded). The window closes once it is written.
 #[tauri::command]
 pub async fn papka_send_capture(request: tauri::ipc::Request<'_>, app: AppHandle, state: State<'_, Shared>) -> Result<String, String> {
@@ -92,35 +85,35 @@ pub async fn papka_send_capture(request: tauri::ipc::Request<'_>, app: AppHandle
     };
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(decode).unwrap_or_default();
     let source = lock(&state.capture_source).clone();
-    let name = send(&state, &header("x-papka-project"), Payload::Image(png), &header("x-papka-caption"), &source)?;
+    let name = send(&state, &header("x-papka-project"), &header("x-papka-inbox"), Payload::Image(png), &header("x-papka-caption"), &source)?;
     capture::capture_close(app).await?;
     Ok(name)
 }
 
 /// A screenshot from the shelf.
 #[tauri::command]
-pub async fn papka_send_shelf(id: String, project: String, caption: String, state: State<'_, Shared>) -> Result<String, String> {
+pub async fn papka_send_shelf(id: String, project: String, inbox: String, caption: String, state: State<'_, Shared>) -> Result<String, String> {
     let path = lock(&state.shelf).get(&id).map(|i| i.path.clone()).ok_or("скриншот не найден")?;
     let png = std::fs::read(&path).map_err(|e| e.to_string())?;
-    send(&state, &project, Payload::Image(&png), &caption, &Source { app: "notch.exe".into(), window: "Полка снимков".into() })
+    send(&state, &project, &inbox, Payload::Image(&png), &caption, &Source { app: "notch.exe".into(), window: "Полка снимков".into() })
 }
 
 /// A text from the clipboard history (or any text). Async like the others:
 /// the inbox is often on a network drive, and a slow one must not freeze
 /// the main thread.
 #[tauri::command]
-pub async fn papka_send_text(text: String, project: String, caption: String, state: State<'_, Shared>) -> Result<String, String> {
+pub async fn papka_send_text(text: String, project: String, inbox: String, caption: String, state: State<'_, Shared>) -> Result<String, String> {
     if text.trim().is_empty() {
         return Err("пустой текст".into());
     }
-    send(&state, &project, Payload::Text(&text), &caption, &Source { app: "notch.exe".into(), window: "Буфер".into() })
+    send(&state, &project, &inbox, Payload::Text(&text), &caption, &Source { app: "notch.exe".into(), window: "Буфер".into() })
 }
 
 /// A file or folder from the file shelf: only its path goes.
 #[tauri::command]
-pub async fn papka_send_file(id: u64, project: String, caption: String, state: State<'_, Shared>) -> Result<String, String> {
+pub async fn papka_send_file(id: u64, project: String, inbox: String, caption: String, state: State<'_, Shared>) -> Result<String, String> {
     let path = lock(&state.files).get(id).map(|e| PathBuf::from(&e.path)).ok_or("файла нет на полке")?;
-    send(&state, &project, Payload::File(&path), &caption, &Source { app: "notch.exe".into(), window: "Полка файлов".into() })
+    send(&state, &project, &inbox, Payload::File(&path), &caption, &Source { app: "notch.exe".into(), window: "Полка файлов".into() })
 }
 
 #[cfg(test)]

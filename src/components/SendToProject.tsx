@@ -10,7 +10,7 @@ interface Props {
   /** What is sent, for the heading: «снимок», «текст», «ссылку на файл». */
   what: string;
   /** Writes the entry; resolves with the project's name. */
-  send: (project: string, caption: string) => Promise<string>;
+  send: (project: PapkaProject, caption: string) => Promise<string>;
   onDone: (message: string) => void;
   onClose: () => void;
 }
@@ -50,12 +50,13 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
   }, [target, filter, error]);
 
   const submit = async (id = chosen) => {
-    if (!id || sending.current || !shown.some((p) => p.id === id)) return;
+    const destination = shown.find((p) => p.id === id);
+    if (!destination || sending.current) return;
     sending.current = true;
     setBusy(true);
     setError(null);
     try {
-      const name = await send(id, caption.trim());
+      const name = await send(destination, caption.trim());
       onDone(`Отправлено в «${name}»`);
     } catch (e) {
       setError(errorText(e));

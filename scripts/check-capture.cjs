@@ -345,6 +345,28 @@ async function checkShelf(page) {
   await page.getByRole("alert").filter({ hasText: "Часть группы не удалена" }).waitFor();
   assert.equal(await group.count(), 1);
   console.log("Shelf: failures on deleting an item, loose shots or a group are visible");
+
+  await supply([["a"], ["b"]]);
+  await group.waitFor({ state: "detached" });
+  await page.evaluate(() => {
+    window.projectTransfers = [];
+    window.testEvent("texts", [{ id: 7, text: "Проверка", copied_at: 1, pinned: false }]);
+    window.testEvent("files", [{ id: 8, name: "Файл", path: "test/item", size: 1, addedAt: 1, isDir: false, missing: false }]);
+  });
+  for (const [name, row] of [["Полка", ".tile[data-drop=a]"], ["Буфер", ".clip"], ["Файлы", ".file"]]) {
+    await page.locator(".tab").filter({ hasText: name }).click();
+    const source = page.locator(row).first();
+    await source.hover();
+    await source.getByTitle(/В проект Papka/).click();
+    await page.getByRole("button", { name: "Отправить", exact: true }).click();
+    await page.locator(".papka-send").waitFor({ state: "detached" });
+  }
+  assert.deepEqual(await page.evaluate(() => window.projectTransfers), [
+    ["papka_send_shelf", "a", "a", "A/_Входящие"],
+    ["papka_send_text", "Проверка", "a", "A/_Входящие"],
+    ["papka_send_file", 8, "a", "A/_Входящие"],
+  ]);
+  console.log("Projects: shelf, history and files include the displayed inbox with the selected project ID");
 }
 
 async function checkEditor(page) {
@@ -751,8 +773,14 @@ async function check(browser) {
               ],
               active: "a", last: "b",
             };
+          case "papka_send_shelf":
+          case "papka_send_text":
+          case "papka_send_file":
+            window.projectTransfers.push([cmd, args.id ?? args.text, args.project, args.inbox]);
+            return "Альфа";
           case "papka_send_capture":
             window.sent.push(options.headers["x-papka-project"]);
+            window.presentedInbox = decodeURIComponent(options.headers["x-papka-inbox"]);
             if (window.offline) throw "Папка входящих проекта «Проект 29» недоступна: " + "очень-длинная-деталь-".repeat(10);
             return "Бета";
           case "end_input":
@@ -924,6 +952,7 @@ async function check(browser) {
   await send.dblclick();
   await waitFor("papka_send_capture");
   assert.deepEqual(await page.evaluate(() => window.sent), ["b"]);
+  assert.equal(await page.evaluate(() => window.presentedInbox), "B/_Входящие");
   console.log("Projects: hidden active target blocked, explicit visible choice delivered once");
 
   await reopen();
@@ -954,6 +983,7 @@ async function check(browser) {
   await send.click();
   await page.locator(".papka-send").waitFor({ state: "detached" });
   assert.deepEqual(await page.evaluate(() => window.sent), ["p29", "p29"]);
+  assert.equal(await page.evaluate(() => window.presentedInbox), "29/_Входящие");
   console.log("Project picker: active item revealed; long failure readable; retry retains caption and destination");
 
   const dragRegion = async () => {

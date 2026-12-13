@@ -65,6 +65,18 @@ pub fn projects(registry: &Path) -> Result<Vec<Project>, String> {
         .collect())
 }
 
+/// An ID alone is insufficient: Papka may have changed the destination
+/// while the picker was open. Always write to the re-read registry entry,
+/// never directly to a path supplied by the UI.
+pub fn destination(registry: &Path, id: &str, shown_inbox: &str) -> Result<Project, String> {
+    let mut matches = projects(registry)?.into_iter().filter(|p| p.id == id);
+    let project = matches.next().ok_or("Проекта больше нет в списке Papka: выберите другой")?;
+    if matches.next().is_some() || shown_inbox.is_empty() || project.inbox.to_str() != Some(shown_inbox) {
+        return Err("Адрес проекта изменился или неоднозначен. Заново откройте список и проверьте папку входящих.".into());
+    }
+    Ok(project)
+}
+
 /// Optional local hint from Papka; invalid or outdated hints never prevent sending.
 pub fn active_project(registry: &Path, projects: &[Project]) -> Option<String> {
     #[derive(Deserialize)]
@@ -255,6 +267,27 @@ mod tests {
 
     fn at(time: &str) -> chrono::DateTime<chrono::FixedOffset> {
         chrono::DateTime::parse_from_rfc3339(time).unwrap()
+    }
+
+    #[test]
+    fn sending_requires_the_same_unique_inbox_that_was_shown() {
+        let base = dir("destination");
+        let path = base.join(REGISTRY_FILE);
+        let a = Project { id: "p".into(), name: "Проект".into(), root: None, inbox: base.join("А") };
+        let b = Project { inbox: base.join("Б"), ..a.clone() };
+        let write = |list: &[&Project]| fs::write(&path, serde_json::json!({"projects": list}).to_string()).unwrap();
+        let shown = a.inbox.to_str().unwrap();
+        write(&[&a]);
+        assert_eq!(destination(&path, "p", shown).unwrap(), a);
+        assert!(destination(&path, "p", "").is_err());
+        write(&[&b]);
+        assert!(destination(&path, "p", shown).is_err());
+        write(&[&a, &b]);
+        assert!(destination(&path, "p", shown).is_err());
+        write(&[]);
+        assert!(destination(&path, "p", shown).is_err());
+        assert!(!a.inbox.exists() && !b.inbox.exists());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
