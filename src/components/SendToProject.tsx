@@ -39,10 +39,12 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
   }, []);
 
   const shown = matchingProjects(projects ?? [], filter);
-  const target = projects?.find((p) => p.id === chosen);
+  // Keep the explicit choice when the filter clears, but never send to a
+  // hidden destination (including Enter in the search or caption field).
+  const target = shown.find((p) => p.id === chosen);
 
   const submit = async (id = chosen) => {
-    if (!id || sending.current || !projects?.some(p => p.id === id)) return;
+    if (!id || sending.current || !shown.some((p) => p.id === id)) return;
     sending.current = true;
     setBusy(true);
     setError(null);
@@ -84,7 +86,18 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
       {projects === null && !error && <p className="dim">Читаю список проектов…</p>}
       {projects && projects.length === 0 && <p className="dim">В Papka пока нет проектов: создайте проект в её боковой панели.</p>}
       {projects && projects.length > 1 && (
-        <input className="papka-filter" value={filter} placeholder="Название или путь проекта" aria-label="Найти проект" disabled={busy} spellCheck={false} onChange={(e) => setFilter(e.target.value)} />
+        <input
+          className="papka-filter"
+          value={filter}
+          placeholder="Название или путь проекта"
+          aria-label="Найти проект"
+          disabled={busy}
+          spellCheck={false}
+          onChange={(e) => {
+            setFilter(e.target.value);
+            setError(null);
+          }}
+        />
       )}
       {projects && projects.length > 0 && (
         <div className="papka-list">
@@ -95,7 +108,10 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
               title={`${p.id === active ? 'Активный проект Papka · ' : ''}Входящие: ${p.inbox}`}
               aria-pressed={p.id === chosen}
               disabled={busy}
-              onClick={() => setChosen(p.id)}
+              onClick={() => {
+                setChosen(p.id);
+                setError(null);
+              }}
               onDoubleClick={() => {
                 setChosen(p.id);
                 void submit(p.id);
@@ -119,9 +135,9 @@ export function SendToProject({ what, send, onDone, onClose }: Props) {
       />
       <div className="papka-foot">
         <span className={error ? "error" : "dim"} title={target?.inbox} role={error ? "alert" : "status"}>
-          {error ?? (target ? projectDestination(target) : "")}
+          {error ?? (target ? projectDestination(target) : shown.length ? "Выберите проект из списка" : "")}
         </span>
-        <button className="btn primary" disabled={!chosen || busy} onClick={() => void submit()}>
+        <button className="btn primary" disabled={!target || busy} onClick={() => void submit()}>
           {busy ? "Отправляю…" : "Отправить"}
         </button>
       </div>

@@ -21,7 +21,7 @@ async function check(browser) {
     window.reopen = () => listeners["capture-open"]({ payload: null });
     window.__TAURI_INTERNALS__ = {
       transformCallback: (handler) => handler,
-      async invoke(cmd, args) {
+      async invoke(cmd, args, options) {
         window.calls.push(cmd);
         switch (cmd) {
           case "plugin:event|listen":
@@ -35,6 +35,19 @@ async function check(browser) {
             new Uint8Array(raw, 8).fill(195);
             return raw;
           }
+          case "papka_projects":
+            return {
+              projects: [
+                { id: "a", name: "Альфа", inbox: "A/_Входящие" },
+                { id: "b", name: "Бета", inbox: "B/_Входящие" },
+              ],
+              active: "a", last: "b",
+            };
+          case "papka_send_capture":
+            window.sent.push(options.headers["x-papka-project"]);
+            return "Бета";
+          case "end_input":
+            return;
           case "ocr_png":
             return new Promise((resolve, reject) => { window.ocr = { resolve, reject }; });
           case "capture_show":
@@ -91,8 +104,36 @@ async function check(browser) {
   await page.evaluate(() => window.ocr.resolve({ text: "current" }));
   await waitFor("capture_text");
   assert.deepEqual(await calls(), ["capture_image", "capture_show", "ocr_png", "capture_text"]);
-  assert.deepEqual(errors, []);
   console.log("Capture: cancelled and current OCR, failure isolation, repeated Escape, reopen OK");
+
+  await reopen();
+  await select();
+  await page.evaluate(() => { window.sent = []; });
+  await page.getByRole("button", { name: "В проект…" }).click();
+  const filter = page.getByRole("textbox", { name: "Найти проект" });
+  const send = page.getByRole("button", { name: "Отправить" });
+  await filter.waitFor();
+  assert.equal(await page.locator(".papka-project.active").textContent(), "● Альфа");
+  for (const query of ["Нет совпадений", "Бета"]) {
+    await filter.fill(query);
+    await filter.press("Enter");
+    await page.getByRole("textbox", { name: "Подпись записи" }).press("Enter");
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.deepEqual(await page.evaluate(() => window.sent), [], "Filter must not submit a hidden project");
+    assert.equal(await send.isDisabled(), true);
+    assert.equal(await page.locator(".papka-foot [title]").count(), 0);
+    if (query === "Бета") assert.equal(await page.getByRole("status").textContent(), "Выберите проект из списка");
+  }
+  await filter.fill("");
+  assert.equal(await page.locator(".papka-project.active").textContent(), "● Альфа");
+  await filter.fill("Бета");
+  await page.getByRole("button", { name: "Бета", exact: true }).click();
+  assert.equal(await send.isEnabled(), true);
+  await send.dblclick();
+  await waitFor("papka_send_capture");
+  assert.deepEqual(await page.evaluate(() => window.sent), ["b"]);
+  console.log("Projects: hidden active target blocked, explicit visible choice delivered once");
+  assert.deepEqual(errors, []);
 }
 
 (async () => {
