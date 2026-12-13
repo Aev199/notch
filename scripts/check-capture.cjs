@@ -204,6 +204,26 @@ async function checkTranslation(page) {
   await complete("Five");
   assert.equal(await preview.textContent(), "Five");
   console.log("Clipboard read: late payload cannot overwrite typing or request translation after leaving the tab");
+
+  await read();
+  await finishRead(null);
+  const warning = page.getByRole("alert");
+  await warning.waitFor();
+  assert.match(await warning.textContent(), /доступного текста/);
+  await page.evaluate(() => { window.refuseClipboard = true; });
+  for (const [control, action] of [[copy, /скопировать/], [paste, /вставить/]]) {
+    await control.click();
+    assert.match(await warning.textContent(), action);
+    assert.equal(await field.inputValue(), "Пять");
+    assert.equal(await preview.textContent(), "Five");
+    assert.equal(await copy.locator(".pop").count(), 0);
+  }
+  await page.evaluate(() => { window.refuseClipboard = false; });
+  await preview.click();
+  await copy.locator(".pop").waitFor();
+  assert.equal(await warning.count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.transfers.at(-1)), ["copy_text", "Five"]);
+  console.log("Translation: clipboard errors stay visible, retain the result and clear on successful retry");
 }
 
 async function check(browser) {
@@ -269,6 +289,7 @@ async function check(browser) {
             return new Promise((resolve, reject) => { window.pendingTranslation = { text: args.text, resolve, reject }; });
           case "paste_text":
           case "copy_text":
+            if (window.refuseClipboard) throw "Буфер занят";
             (window.transfers ??= []).push([cmd, args.text]);
             return;
           case "paste_entry":

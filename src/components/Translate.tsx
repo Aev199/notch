@@ -28,6 +28,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [clipboardError, setClipboardError] = useState<string | null>(null);
   const request = useRef(0);
   const clipboardRead = useRef(0);
   const timer = useRef<number>();
@@ -48,6 +49,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
     const trimmed = text.trim();
     setBusy(!!trimmed);
     setCopied(false);
+    setClipboardError(null);
     setError(null);
     if (!trimmed) {
       setResult(null);
@@ -106,20 +108,34 @@ export function Translate({ incoming, provider, providerName }: Props) {
     // Ignore a late read after typing, switching tabs or a newer paste.
     // In particular it must not start an unsolicited online translation.
     const id = ++clipboardRead.current;
-    const text = await api.clipboardText();
-    if (id === clipboardRead.current && text) {
-      setSource(text);
-      run(text);
+    const text = await api.clipboardText().catch(() => null);
+    if (id !== clipboardRead.current) return;
+    if (!text) {
+      setClipboardError("В буфере нет доступного текста");
+      return;
     }
+    setSource(text);
+    run(text);
   };
 
-  const copy = async () => {
+  const transfer = async (action: "copy" | "paste") => {
     if (!current) return;
     const id = request.current;
-    await api.copyText(current.text);
-    if (id !== request.current) return;
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+    setCopied(false);
+    try {
+      if (action === "copy") await api.copyText(current.text);
+      else await api.pasteText(current.text);
+      if (id !== request.current) return;
+      setClipboardError(null);
+      if (action === "copy") {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1200);
+      }
+    } catch {
+      if (id !== request.current) return;
+      const verb = action === "copy" ? "скопировать" : "вставить";
+      setClipboardError(`Не удалось ${verb} перевод. Повторите попытку.`);
+    }
   };
 
   const [from, to] = current ? [current.from, current.to] : direction(source);
@@ -158,7 +174,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
             className="icon-btn small push"
             title="Вставить перевод туда, где стоит курсор"
             disabled={!current}
-            onClick={() => current && void api.pasteText(current.text)}
+            onClick={() => void transfer("paste")}
           >
             <InsertIcon width={14} height={14} />
           </button>
@@ -166,7 +182,7 @@ export function Translate({ incoming, provider, providerName }: Props) {
             className="icon-btn small"
             title="Скопировать перевод"
             disabled={!current}
-            onClick={() => void copy()}
+            onClick={() => void transfer("copy")}
           >
             {copied ? <CheckIcon className="pop" width={14} height={14} /> : <CopyIcon width={14} height={14} />}
           </button>
@@ -174,13 +190,14 @@ export function Translate({ incoming, provider, providerName }: Props) {
         <div
           className={`result-text${error ? " error" : ""}${current ? " clickable" : ""}`}
           title={current ? "Клик — скопировать" : undefined}
-          onClick={() => void copy()}
+          onClick={() => void transfer("copy")}
         >
           {/* A new result (or error) fades in; while busy the old one pales. */}
           <span key={error ?? result?.text ?? ""} className="swap">
             {error ?? result?.text ?? <span className="dim">Перевод</span>}
           </span>
         </div>
+        {clipboardError && <small role="alert" className="error">{clipboardError}</small>}
       </div>
     </div>
   );
