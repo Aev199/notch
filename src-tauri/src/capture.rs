@@ -9,7 +9,7 @@
 //! only then the cloak comes off. So there is no show/hide animation and no
 //! frame of the previous capture flashing by.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::state::{lock, Shared};
@@ -21,6 +21,7 @@ pub const LABEL: &str = "capture";
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The capture is uncloaked: the user is working in it.
 static ON_SCREEN: AtomicBool = AtomicBool::new(false);
+static PREVIOUS_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static STARTED_AT: AtomicU64 = AtomicU64::new(0);
 /// A capture that never reached the screen (the page failed) stops blocking
 /// new ones after this long.
@@ -115,12 +116,22 @@ fn prepare(window: &WebviewWindow, (x, y, width, height): (i32, i32, u32, u32)) 
 
 /// Off the screen at once (cloak: no hide animation), then really hidden so
 /// it takes no input and gives the focus back.
-fn dismiss(app: &AppHandle) {
+fn dismiss(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(LABEL) {
-        win::cloak(hwnd_of(&window), true);
-        let _ = window.hide();
+        let hwnd = hwnd_of(&window);
+        let previous = PREVIOUS_WINDOW.swap(0, Ordering::SeqCst);
+        win::cloak(hwnd, true);
+        // Match the native show in prepare. Do not release ACTIVE while
+        // the monitor-sized HWND can still be visible to the shell.
+        if !win::hide_capture(hwnd, previous) {
+            if let Err(error) = window.hide() {
+                win::cloak(hwnd, false);
+                return Err(error.to_string());
+            }
+        }
     }
     finish(app);
+    Ok(())
 }
 
 fn finish(app: &AppHandle) {
@@ -158,6 +169,7 @@ pub async fn capture_show(app: AppHandle, state: tauri::State<'_, Shared>) -> Re
     let window = app.get_webview_window(LABEL).ok_or("окно снимка закрыто")?;
     let _ = window.set_always_on_top(true);
     win::flush_compositor();
+    PREVIOUS_WINDOW.store(win::foreground_window(), Ordering::SeqCst);
     win::cloak(hwnd_of(&window), false);
     ON_SCREEN.store(true, Ordering::SeqCst);
     // Preparation deliberately uses SW_SHOWNOACTIVATE. A plain set_focus
@@ -173,8 +185,7 @@ pub async fn capture_show(app: AppHandle, state: tauri::State<'_, Shared>) -> Re
 /// Done or cancelled: hide the window and forget the picture.
 #[tauri::command]
 pub async fn capture_close(app: AppHandle) -> Result<(), String> {
-    dismiss(&app);
-    Ok(())
+    dismiss(&app)
 }
 
 /// Text read from the selected area: it goes to the clipboard and its
@@ -187,7 +198,7 @@ pub async fn capture_text(text: String, translate: bool, app: AppHandle, state: 
         let action = if translate { "Перевести" } else { "Текст" };
         format!("Текст распознан, но не скопирован в буфер. Повторите «{action}».")
     })?;
-    dismiss(&app);
+    dismiss(&app)?;
     lock(&state.texts).push(&text, state::now_ms());
     state.persist_texts();
     state::emit_texts(&app);

@@ -22,7 +22,7 @@ mod imp {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-        GetClassNameW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW,
+        GetClassNameW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, HWND_TOPMOST, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
         WS_EX_TRANSPARENT,
@@ -158,6 +158,26 @@ mod imp {
     pub fn show_no_activate(raw: isize, show: bool) {
         unsafe {
             ShowWindow(hwnd(raw), if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+    }
+
+    pub fn hide_capture(raw: isize, previous: isize) -> bool {
+        unsafe {
+            let capture = hwnd(raw);
+            let target = hwnd(previous);
+            if IsWindow(capture) == 0 {
+                return false;
+            }
+            // Hand off while we still own foreground activation. Respect
+            // Alt+Tab and minimized windows. Never force another app on top.
+            if target != capture && IsWindow(target) != 0 && IsWindowVisible(target) != 0
+                && IsIconic(target) == 0 && GetForegroundWindow() == capture
+            {
+                SetForegroundWindow(target);
+            }
+            // ShowWindow returns the old visibility, not a success flag.
+            ShowWindow(capture, SW_HIDE);
+            IsWindowVisible(capture) == 0
         }
     }
 
@@ -700,6 +720,7 @@ mod imp {
         true
     }
     pub fn show_no_activate(_: isize, _: bool) {}
+    pub fn hide_capture(_: isize, _: isize) -> bool { false }
     pub fn foreground_window() -> isize {
         0
     }
