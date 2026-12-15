@@ -942,6 +942,7 @@ async function check(browser) {
             return;
           }
           case "capture_close":
+            if (window.failClose) throw "Ошибка скрытия окна";
             return;
           case "capture_text":
             if (window.failTextCopy) {
@@ -1266,6 +1267,32 @@ async function check(browser) {
   assert.deepEqual(await page.evaluate(() => window.retried), ["shot-123", "shot-123"]);
   assert.deepEqual(await savedSizes(), [[1280, 720]], "Clipboard retry must not insert another shelf item");
   console.log("Save: failed write preserves area and text; clipboard-only retry never resaves OK");
+
+  await reopen();
+  await page.evaluate(() => {
+    window.animationMode(true);
+    window.failClose = true;
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args);
+      if (this.classList.contains("cap-fly")) {
+        animation.pause();
+        window.pausedFlight = true;
+        Element.prototype.animate = animate;
+      }
+      return animation;
+    };
+  });
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.pausedFlight, null, { timeout: 2000 });
+  await page.waitForFunction(() => window.calls.includes("capture_close"), null, { timeout: 2500 });
+  await page.getByRole("alert").filter({ hasText: "Снимок скопирован" }).waitFor({ timeout: 2000 });
+  assert.equal(await page.locator(".cap-fly").count(), 0);
+  await page.evaluate(() => { window.failClose = false; });
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.calls.filter(c => c === "capture_close").length === 2);
+  assert.deepEqual(await calls(), ["capture_image", "capture_show", "editor_result", "capture_close", "capture_close"]);
+  console.log("Save: paused animation cannot block close and a failed close never repeats the write");
 
   const rectangle = (selector) => page.locator(selector).boundingBox();
   const inBounds = (box, viewport) =>

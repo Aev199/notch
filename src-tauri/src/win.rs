@@ -329,24 +329,28 @@ mod imp {
         }
     }
 
-    /// File name (lower case) of the program that put the current data on
-    /// the clipboard, e.g. `excel.exe`.
-    pub fn clipboard_owner_exe() -> Option<String> {
-        use windows_sys::Win32::Foundation::CloseHandle;
+    pub fn clipboard_owner_pid() -> Option<u32> {
         use windows_sys::Win32::System::DataExchange::GetClipboardOwner;
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
         unsafe {
             let owner = GetClipboardOwner();
             if owner.is_null() {
                 return None;
             }
-            let mut pid = 0u32;
+            let mut pid = 0;
             GetWindowThreadProcessId(owner, &mut pid);
-            if pid == 0 {
-                return None;
-            }
+            (pid != 0).then_some(pid)
+        }
+    }
+
+    /// File name (lower case) of the program that put the current data on
+    /// the clipboard, e.g. `excel.exe`.
+    pub fn clipboard_owner_exe() -> Option<String> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let pid = clipboard_owner_pid()?;
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if process.is_null() {
                 return None;
@@ -746,6 +750,7 @@ mod imp {
     pub fn right_button_down() -> bool {
         false
     }
+    pub fn clipboard_owner_pid() -> Option<u32> { None }
     pub fn clipboard_owner_exe() -> Option<String> {
         None
     }

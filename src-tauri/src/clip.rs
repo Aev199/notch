@@ -52,10 +52,14 @@ impl Handler {
     fn handle(&mut self) {
         let shared = self.app.state::<Shared>().inner().clone();
         let now = now_ms();
-        if now < shared.ignore_clipboard_until.load(Ordering::Relaxed) {
+        let Some(sequence) = public_sequence() else { return };
+        // A fast Ctrl+C in another app can follow our own write immediately.
+        // Keep the time-based fallback only for an unavailable owner.
+        if now < shared.ignore_clipboard_until.load(Ordering::Relaxed)
+            && win::clipboard_owner_pid().is_none_or(|pid| pid == std::process::id())
+        {
             return;
         }
-        let Some(sequence) = public_sequence() else { return };
         let keyboard = win::copy_keys_down()
             || now.saturating_sub(shared.last_copy_keys.load(Ordering::Relaxed)) < KEYS_RECENT_MS;
         let context_menu = now.saturating_sub(shared.last_right_click.load(Ordering::Relaxed)) < MENU_RECENT_MS;
@@ -181,10 +185,12 @@ pub fn write_text(shared: &Shared, text: &str) -> Result<(), String> {
 }
 
 pub fn write_image(shared: &Shared, width: u32, height: u32, rgba: Vec<u8>) -> Result<(), String> {
-    lock(&shared.shelf).remember(shelf::fingerprint(width, height, &rgba));
+    let hash = shelf::fingerprint(width, height, &rgba);
     shared.mute_clipboard(1500);
     let data = arboard::ImageData { width: width as usize, height: height as usize, bytes: rgba.into() };
-    arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| e.to_string())
+    arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| e.to_string())?;
+    lock(&shared.shelf).remember(hash);
+    Ok(())
 }
 
 /// Starts the listener thread; restarts it if the hidden message window dies.

@@ -50,8 +50,8 @@ export function Capture() {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  // Shelf write succeeded but the clipboard did not. Retry only the copy.
-  const [savedId, setSavedId] = useState<string | null>(null);
+  // After a shelf write, retry only the outstanding copy or close.
+  const [retry, setRetry] = useState<{ copyId: string } | "close" | null>(null);
   // «В проект…» is open under the bar.
   const [papka, setPapka] = useState(false);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
@@ -109,7 +109,7 @@ export function Capture() {
       setTool("select");
       setText(null);
       setStatus(null);
-      setSavedId(null);
+      setRetry(null);
       setBusy(false);
       setDragging(false);
       setFlying(false);
@@ -219,7 +219,7 @@ export function Capture() {
   const inside = (b: Box, p: Pt) => p[0] >= b.x && p[0] <= b.x + b.w && p[1] >= b.y && p[1] <= b.y + b.h;
 
   const onPointerDown = (e: ReactPointerEvent) => {
-    if (e.button !== 0 || !img || busy || savedId || drag.current) return;
+    if (e.button !== 0 || !img || busy || retry || drag.current) return;
     if (text) {
       commitText();
       return;
@@ -335,14 +335,26 @@ export function Capture() {
     const scale = Math.min(1, CAPSULE_W / box.w, (CAPSULE_W * 0.6) / box.h);
     const dx = view.w / 2 - (box.x + box.w / 2);
     const dy = CAPSULE_Y - (box.y + box.h / 2);
-    await out.animate(
+    const animation = out.animate(
       [
         { transform: "translate(0, 0) scale(1)", opacity: 1, borderRadius: "0px" },
         { opacity: 1, offset: 0.7 },
         { transform: `translate(${dx}px, ${dy}px) scale(${scale})`, opacity: 0, borderRadius: `${12 / scale}px` },
       ],
       { duration: 300, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "forwards" },
-    ).finished;
+    );
+    // A suspended WebView timeline can leave finished pending indefinitely.
+    // The screenshot is already committed. Never hold the desktop for it.
+    let timer: number | undefined;
+    try {
+      await Promise.race([
+        animation.finished,
+        new Promise<void>((resolve) => { timer = window.setTimeout(resolve, 750); }),
+      ]);
+    } finally {
+      window.clearTimeout(timer);
+      animation.cancel();
+    }
   };
 
   const run = async (job: (current: () => boolean) => Promise<void>) => {
@@ -360,13 +372,26 @@ export function Capture() {
     }
   };
 
+  const closeCopied = async (current: () => boolean) => {
+    if (!current()) return;
+    try {
+      await api.captureClose();
+    } catch (error) {
+      if (current()) {
+        setFlying(false);
+        setRetry("close");
+      }
+      throw error;
+    }
+  };
+
   /** Never animate success or hide the only editable copy before the write. */
   const done = () =>
     run(async (current) => {
-      if (savedId) {
+      if (retry) {
         closing.current = true;
-        await api.shelfCopy(savedId);
-        if (current()) await api.captureClose();
+        if (retry !== "close") await api.shelfCopy(retry.copyId);
+        await closeCopied(current);
         return;
       }
       const typed = text && textMark(text.value, text.at, color, font);
@@ -381,7 +406,7 @@ export function Capture() {
       setText(null);
       if (pendingCopy) {
         closing.current = false;
-        setSavedId(pendingCopy);
+        setRetry({ copyId: pendingCopy });
         setBusy(false);
         return;
       }
@@ -389,7 +414,7 @@ export function Capture() {
       // not turn a successful save into an invitation to save again.
       try {
         await flyToNotch(out).catch(() => {});
-        if (current()) await api.captureClose();
+        await closeCopied(current);
       } finally {
         out.remove();
       }
@@ -441,8 +466,8 @@ export function Capture() {
   };
 
   // ---- keyboard ----------------------------------------------------------
-  const keys = useRef({ done, cancel, undo, redoOne, img, tool, papka, busy, savedId });
-  keys.current = { done, cancel, undo, redoOne, img, tool, papka, busy, savedId };
+  const keys = useRef({ done, cancel, undo, redoOne, img, tool, papka, busy, retry });
+  keys.current = { done, cancel, undo, redoOne, img, tool, papka, busy, retry };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
@@ -468,7 +493,7 @@ export function Capture() {
       if (target.closest?.("textarea, select, input") && !(e.key === "Escape" && target.matches('input[type="range"]'))) return;
       if (e.key === "Escape") cancel();
       else if (e.key === "Enter" || (ctrl && (e.code === "KeyC" || e.code === "KeyS"))) void done();
-      else if (keys.current.savedId) return;
+      else if (keys.current.retry) return;
       else if (ctrl && e.code === "KeyZ") (e.shiftKey ? redoOne : undo)();
       else if (ctrl && e.code === "KeyY") redoOne();
       else if (ctrl && e.code === "KeyA" && img) setSel({ x: 0, y: 0, w: img.width, h: img.height });
@@ -497,7 +522,7 @@ export function Capture() {
   const area = sel ? { x: sel.x / k, y: sel.y / k, w: sel.w / k, h: sel.h / k } : null;
   // The bar stays mounted while there is an area (it rises in once) and only
   // steps aside while dragging or flying.
-  const showBar = !!area && !savedId;
+  const showBar = !!area && !retry;
   const barAway = dragging || flying;
 
   useLayoutEffect(() => {
@@ -543,11 +568,11 @@ export function Capture() {
         <div ref={hole} className="cap-hole" />
       </div>
 
-      {!area && !dragging && img && !flying && !savedId && (
+      {!area && !dragging && img && !flying && !retry && (
         <div className="cap-hint">Выделите область · Enter — весь экран · Esc — отмена</div>
       )}
 
-      {area && !dragging && !flying && !savedId && (
+      {area && !dragging && !flying && !retry && (
         <div
           className={`cap-area${tool === "select" ? " movable" : ""}`}
           style={{ left: area.x, top: area.y, width: area.w, height: area.h }}
@@ -662,10 +687,14 @@ export function Capture() {
         </div>
       )}
 
-      {savedId ? (
+      {retry ? (
         <div className="cap-status cap-copy-retry" role="alert" onPointerDown={(e) => e.stopPropagation()}>
-          <span title={status ?? undefined}>Снимок на полке, но не в буфере обмена.</span>
-          <button className="btn primary" disabled={busy} onClick={() => void done()}>Повторить копирование</button>
+          <span title={status ?? undefined}>
+            {retry === "close" ? "Снимок скопирован. Не удалось закрыть окно." : "Снимок на полке, но не в буфере обмена."}
+          </span>
+          {retry !== "close" && (
+            <button className="btn primary" disabled={busy} onClick={() => void done()}>Повторить копирование</button>
+          )}
           <button className="btn" disabled={busy} onClick={cancel}>Закрыть</button>
         </div>
       ) : (status || (busy && !flying)) && (
