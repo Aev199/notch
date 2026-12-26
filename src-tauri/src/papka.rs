@@ -76,18 +76,25 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureReceipt {
+    name: String,
+    close_error: Option<String>,
+}
+
 /// The capture window's picture (raw PNG). Headers: `x-papka-project`, `x-papka-inbox` and
 /// `x-papka-caption` (URI-encoded). The window closes once it is written.
 #[tauri::command]
-pub async fn papka_send_capture(request: tauri::ipc::Request<'_>, app: AppHandle, state: State<'_, Shared>) -> Result<String, String> {
+pub async fn papka_send_capture(request: tauri::ipc::Request<'_>, app: AppHandle, state: State<'_, Shared>) -> Result<CaptureReceipt, String> {
     let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
         return Err("окно снимка прислало не картинку".into());
     };
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(decode).unwrap_or_default();
     let source = lock(&state.capture_source).clone();
     let name = send(&state, &header("x-papka-project"), &header("x-papka-inbox"), Payload::Image(png), &header("x-papka-caption"), &source)?;
-    capture::capture_close(app).await?;
-    Ok(name)
+    // The manifest is already published. A failed hide must not invite another send.
+    Ok(CaptureReceipt { name, close_error: capture::capture_close(app).await.err() })
 }
 
 /// A screenshot from the shelf.

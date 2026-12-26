@@ -138,8 +138,17 @@ mod imp {
 
     /// Windows considers a fullscreen app "busy" (video, F11 browser...): the
     /// island shrinks to a strip.
-    pub fn busy_fullscreen_active() -> bool {
-        notification_state() == QUNS_BUSY
+    pub fn busy_fullscreen_active(ours: isize) -> bool {
+        if notification_state() != QUNS_BUSY {
+            return false;
+        }
+        // QUNS_BUSY is desktop-wide. Video on the other screen should
+        // not force this monitor's capsule into a strip.
+        unsafe {
+            let fg = GetForegroundWindow();
+            !fg.is_null() && MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY)
+                == MonitorFromWindow(hwnd(ours), MONITOR_DEFAULTTOPRIMARY)
+        }
     }
 
     /// Puts the window back at the top of the topmost band: fullscreen
@@ -716,7 +725,7 @@ mod imp {
     pub fn exclusive_fullscreen_active() -> bool {
         false
     }
-    pub fn busy_fullscreen_active() -> bool {
+    pub fn busy_fullscreen_active(_: isize) -> bool {
         false
     }
     pub fn keep_topmost(_: isize) {}

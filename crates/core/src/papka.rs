@@ -34,10 +34,22 @@ pub struct Project {
 
 #[derive(Deserialize)]
 struct Registry {
+    #[serde(default = "legacy_format")]
+    format: u32,
     /// Read entry by entry: one odd entry (no inbox yet, an older format)
     /// must not hide the others.
     #[serde(default)]
     projects: Vec<serde_json::Value>,
+}
+
+// Older registries omitted the version.
+fn legacy_format() -> u32 { 1 }
+
+fn check_inbox(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err("Некорректный путь входящих. Проверьте папку проекта в Papka.".into());
+    }
+    Ok(())
 }
 
 /// Where Papka lists its projects, given `%LOCALAPPDATA%`.
@@ -57,6 +69,9 @@ pub fn projects(registry: &Path) -> Result<Vec<Project>, String> {
     };
     let registry: Registry = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("Список проектов Papka повреждён: {e}"))?;
+    if registry.format != 1 {
+        return Err(format!("Не поддерживается формат списка проектов Papka: {}", registry.format));
+    }
     Ok(registry
         .projects
         .into_iter()
@@ -74,6 +89,7 @@ pub fn destination(registry: &Path, id: &str, shown_inbox: &str) -> Result<Proje
     if matches.next().is_some() || shown_inbox.is_empty() || project.inbox.to_str() != Some(shown_inbox) {
         return Err("Адрес проекта изменился или неоднозначен. Заново откройте список и проверьте папку входящих.".into());
     }
+    check_inbox(&project.inbox)?;
     Ok(project)
 }
 
@@ -154,6 +170,7 @@ pub fn send(
     source: &Source,
     now: chrono::DateTime<chrono::FixedOffset>,
 ) -> Result<PathBuf, String> {
+    check_inbox(&project.inbox)?;
     let caption: String = caption.trim().chars().take(MAX_CAPTION).collect();
     let (kind, fallback) = match &payload {
         Payload::Image(_) => ("image", "Снимок".to_string()),
@@ -267,6 +284,33 @@ mod tests {
 
     fn at(time: &str) -> chrono::DateTime<chrono::FixedOffset> {
         chrono::DateTime::parse_from_rfc3339(time).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_and_network_inboxes_are_supported() {
+        for path in [r"C:\Проект\_Входящие", r"\\server\share\Проект\_Входящие"] {
+            assert!(check_inbox(Path::new(path)).is_ok());
+        }
+        for path in [r"C:relative", r"\folder", r"C:\folder\..\other"] {
+            assert!(check_inbox(Path::new(path)).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_destinations_and_unknown_registry_versions() {
+        let base = dir("invalid-destination");
+        let path = base.join(REGISTRY_FILE);
+        for inbox in [PathBuf::from("relative"), base.join("..").join("other")] {
+            let data = serde_json::json!({"format": 1, "projects": [
+                {"id": "p", "name": "Проект", "inbox": inbox}
+            ]});
+            fs::write(&path, data.to_string()).unwrap();
+            assert!(destination(&path, "p", inbox.to_str().unwrap()).is_err());
+        }
+        fs::write(&path, r#"{"format":2,"projects":[]}"#).unwrap();
+        assert!(projects(&path).is_err());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

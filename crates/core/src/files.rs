@@ -61,17 +61,21 @@ impl FileShelf {
         let entries: Vec<FileEntry> =
             fs::read(path).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
         let mut shelf = Self { next_id: entries.iter().map(|e| e.id).max().unwrap_or(0) + 1, entries };
+        // Cached metadata is enough for first paint, even with offline shares.
         shelf.entries.truncate(FILES_LIMIT);
-        shelf.refresh();
         shelf
     }
 
-    pub fn save(&self, path: &Path) {
+    pub fn save(&self, path: &Path) -> Result<(), String> {
         if self.entries.is_empty() {
-            let _ = fs::remove_file(path);
-        } else if let Ok(json) = serde_json::to_vec_pretty(&self.entries) {
-            let _ = crate::settings::write_atomic(path, &json);
+            return match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.to_string()),
+            };
         }
+        let json = serde_json::to_vec_pretty(&self.entries).map_err(|e| e.to_string())?;
+        crate::settings::write_atomic(path, &json)
     }
 
     pub fn entries(&self) -> &[FileEntry] {
@@ -86,6 +90,15 @@ impl FileShelf {
     /// there moves to the top instead of appearing twice. Returns how many
     /// were taken (relative paths are not: they mean nothing later).
     pub fn add<S: AsRef<str>>(&mut self, paths: &[S], now_ms: u64) -> usize {
+        let taken = self.add_cached(paths, now_ms);
+        for entry in self.entries.iter_mut().take(taken) {
+            stat(entry);
+        }
+        taken
+    }
+
+    /// The native drop handler cannot wait for a disconnected network drive.
+    pub fn add_cached<S: AsRef<str>>(&mut self, paths: &[S], now_ms: u64) -> usize {
         let mut taken = 0;
         for path in paths.iter().rev() {
             let path = path.as_ref().trim();
@@ -100,7 +113,7 @@ impl FileShelf {
                     self.next_id - 1
                 }
             };
-            let mut entry = FileEntry {
+            let entry = FileEntry {
                 id,
                 path: path.to_string(),
                 name: name_of(path),
@@ -109,7 +122,6 @@ impl FileShelf {
                 size: 0,
                 missing: false,
             };
-            stat(&mut entry);
             self.entries.insert(0, entry);
             taken += 1;
         }
@@ -125,6 +137,21 @@ impl FileShelf {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    /// Apply only metadata, never reinsert removed entries or reorder the list.
+    pub fn merge_metadata(&mut self, checked: &Self) -> bool {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if let Some(other) = checked.get(entry.id).filter(|e| e.path == entry.path && e.added_at == entry.added_at) {
+                let info = (other.is_dir, other.size, other.missing);
+                if (entry.is_dir, entry.size, entry.missing) != info {
+                    (entry.is_dir, entry.size, entry.missing) = info;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Looks at the disk again: sizes, and which files are gone. Returns
@@ -237,6 +264,31 @@ mod tests {
     }
 
     #[test]
+    fn cached_load_and_stale_refresh() {
+        let dir = temp("cached");
+        let path = dir.join("sample");
+        let index = dir.join("index");
+        let mut shelf = FileShelf::new();
+        shelf.add_cached(&[text(&path)], 1);
+        shelf.save(&index).unwrap();
+        let mut checked = FileShelf::load(&index);
+        assert!(!checked.entries()[0].missing);
+        assert!(checked.refresh());
+        assert!(shelf.merge_metadata(&checked));
+        shelf.add_cached(&[text(&path)], 2);
+        assert!(!shelf.merge_metadata(&checked));
+        assert!(!shelf.entries()[0].missing);
+        shelf.clear();
+        assert!(!shelf.merge_metadata(&checked));
+        assert!(shelf.entries().is_empty());
+        assert!(shelf.save(&dir).is_err());
+        assert!(checked.save(&dir).is_err());
+        shelf.save(&index).unwrap();
+        shelf.save(&index).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn survives_restart_and_notices_missing_files() {
         let dir = temp("persist");
         let file = dir.join("report.pdf");
@@ -244,7 +296,7 @@ mod tests {
         let index = dir.join("files.json");
         let mut shelf = FileShelf::new();
         shelf.add(&[text(&file)], 5);
-        shelf.save(&index);
+        shelf.save(&index).unwrap();
 
         let mut loaded = FileShelf::load(&index);
         assert_eq!(loaded.entries(), shelf.entries());
@@ -261,7 +313,7 @@ mod tests {
 
         // An emptied shelf leaves no file behind; a broken one reads as empty.
         loaded.clear();
-        loaded.save(&index);
+        loaded.save(&index).unwrap();
         assert!(!index.exists());
         fs::write(&index, b"{ nope").unwrap();
         assert!(FileShelf::load(&index).entries().is_empty());

@@ -12,7 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, PhysicalSize};
 
-use crate::state::Shared;
+use crate::state::{lock, Shared};
 use crate::win;
 
 static SIGNAL: OnceLock<Mutex<Sender<&'static str>>> = OnceLock::new();
@@ -47,20 +47,30 @@ fn repair_loop(app: AppHandle, rx: Receiver<&'static str>) {
 /// Re-applies transparency and forces the window surface to be rebuilt.
 /// Harmless when nothing was wrong (the window flickers for one frame).
 pub fn repair(app: &AppHandle) {
+    static REPAIR: Mutex<()> = Mutex::new(());
+    let Ok(_repair) = REPAIR.try_lock() else { return };
     let Some(window) = app.get_webview_window("main") else { return };
     let shared = app.state::<Shared>().inner().clone();
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     if let Ok(size) = window.outer_size() {
         let _ = window.set_size(PhysicalSize::new(size.width, size.height + 1));
         std::thread::sleep(Duration::from_millis(60));
-        let _ = window.set_size(size);
+        // A DPI event may already have moved and resized the stage.
+        if window.outer_size().ok() == Some(PhysicalSize::new(size.width, size.height + 1)) {
+            let _ = window.set_size(size);
+        }
     }
-    if !shared.hidden_for_fullscreen.load(std::sync::atomic::Ordering::Relaxed) {
+    crate::overlay::place_window(app);
+    let hidden = || shared.hidden_for_fullscreen.load(std::sync::atomic::Ordering::Relaxed);
+    // Hiding an active editor field would trigger Focused(false).
+    if !hidden() && !lock(&shared.hover).is_expanded() && !shared.input_mode.load(std::sync::atomic::Ordering::Relaxed) {
         let hwnd = shared.hwnd();
         win::show_no_activate(hwnd, false);
         std::thread::sleep(Duration::from_millis(40));
-        win::show_no_activate(hwnd, true);
-        win::keep_topmost(hwnd);
+        if !hidden() {
+            win::show_no_activate(hwnd, true);
+            win::keep_topmost(hwnd);
+        }
     }
     let _ = app.emit("repaint", ());
 }

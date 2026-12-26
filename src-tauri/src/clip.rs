@@ -94,14 +94,10 @@ impl Handler {
         if let Some(img) = read_public(sequence, public_sequence, || clipboard.get_image().ok()) {
             let (w, h) = (img.width as u32, img.height as u32);
             let rgba = img.bytes.into_owned();
-            if lock(&shared.shelf).is_duplicate(shelf::fingerprint(w, h, &rgba)) {
-                return;
-            }
-            // PNG encoding takes a while on big screens: do it without the lock
-            // so the UI stays responsive.
-            let added = shelf::encode(w, h, rgba).and_then(|enc| lock(&shared.shelf).insert(enc, now));
-            match added {
-                Ok(_) => {
+            let encoded = shelf::encode_if_new(w, h, rgba, |hash| lock(&shared.shelf).is_duplicate(hash));
+            match encoded.and_then(|item| item.map(|enc| lock(&shared.shelf).insert(enc, now)).transpose()) {
+                Ok(None) => return,
+                Ok(Some(_)) => {
                     poke(&self.app);
                     emit_shelf(&self.app);
                     let _ = self.app.emit("captured", "shelf");
@@ -185,7 +181,7 @@ pub fn write_text(shared: &Shared, text: &str) -> Result<(), String> {
 }
 
 pub fn write_image(shared: &Shared, width: u32, height: u32, rgba: Vec<u8>) -> Result<(), String> {
-    let hash = shelf::fingerprint(width, height, &rgba);
+    let hash = shelf::pixel_hash(width, height, &rgba);
     shared.mute_clipboard(1500);
     let data = arboard::ImageData { width: width as usize, height: height as usize, bytes: rgba.into() };
     arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| e.to_string())?;

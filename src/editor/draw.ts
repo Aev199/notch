@@ -243,9 +243,14 @@ export function bake(img: Base, shapes: Shape[], unit: number): Base {
       segment.push(s);
       continue;
     }
-    const flat = document.createElement("canvas");
-    render(flat, base, segment, null, unit);
-    base = rotated(flat, s.dir);
+    // A plain rotation needs only its destination. Release intermediate
+    // surfaces after drawing, but never resize the source owned by the caller.
+    const previous = base;
+    const flat = segment.length ? document.createElement("canvas") : null;
+    if (flat) render(flat, previous, segment, null, unit);
+    base = rotated(flat ?? previous, s.dir);
+    if (flat) flat.width = 0;
+    if (previous !== img && previous instanceof HTMLCanvasElement) previous.width = 0;
     segment = [];
   }
   return base;

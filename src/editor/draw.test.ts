@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { box, cropOf, imageAt, lastRotate, unitOf, type Shape } from "./draw";
+import { describe, expect, it, vi } from "vitest";
+import { bake, box, cropOf, imageAt, lastRotate, unitOf, type Shape } from "./draw";
 
 const image = (x: number, y: number, width: number, height: number): Shape => ({
   t: "image",
@@ -49,5 +49,38 @@ describe("imageAt", () => {
     const shapes: Shape[] = [image(0, 0, 100, 100), { t: "rotate", dir: -1 }];
     expect(lastRotate([])).toBe(-1);
     expect(imageAt(shapes, [10, 10])).toBeNull();
+  });
+});
+
+describe("rotation surfaces", () => {
+  it("uses one canvas per plain turn and releases only intermediates", () => {
+    const created: HTMLCanvasElement[] = [];
+    class Surface {
+      width = 0;
+      height = 0;
+      getContext() {
+        return { setTransform() {}, drawImage() {}, clearRect() {}, save() {}, restore() {} };
+      }
+    }
+    vi.stubGlobal("HTMLCanvasElement", Surface);
+    vi.stubGlobal("document", { createElement() {
+      const canvas = new Surface() as unknown as HTMLCanvasElement;
+      created.push(canvas);
+      return canvas;
+    } });
+    try {
+      const source = Object.assign(new Surface(), { width: 3840, height: 2160 }) as unknown as HTMLCanvasElement;
+      const turn: Shape = { t: "rotate", dir: 1 };
+      const output = bake(source, [turn, turn, turn], 1);
+      expect(created).toHaveLength(3);
+      expect(created.map((s) => s.width)).toEqual([0, 0, 2160]);
+      expect(output.height).toBe(3840);
+      expect(source.width).toBe(3840);
+      const cropped = bake(source, [{ t: "crop", a: [0, 0], b: [300, 100] }, turn], 1);
+      expect([cropped.width, cropped.height]).toEqual([100, 300]);
+      expect(source.width).toBe(3840);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

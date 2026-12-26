@@ -430,8 +430,11 @@ fn end_input(app: AppHandle) {
 }
 
 #[tauri::command]
-async fn translate(text: String, state: State<'_, Shared>) -> Result<net::Translation, String> {
+async fn translate(text: String, provider: notch_core::translate::Provider, state: State<'_, Shared>) -> Result<net::Translation, String> {
     let settings = lock(&state.settings).clone();
+    if settings.provider != provider {
+        return Err("Сервис перевода изменился. Повторите перевод.".into());
+    }
     net::translate(&settings, &text).await
 }
 
@@ -475,32 +478,64 @@ fn report_hotkeys(app: &AppHandle, state: &Shared, errors: &[String]) {
     let _ = app.emit("hotkey-status", issue);
 }
 
-/// Registers every hotkey of `settings` in place of the current ones.
-/// Returns what could not be registered, one message per hotkey; the others
-/// are registered all the same.
-fn register_hotkeys(app: &AppHandle, settings: &Settings) -> Vec<String> {
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
+/// Register additions first. Keep unchanged shortcuts reserved even when
+/// another application owns a requested binding or a settings write fails.
+fn sync_shortcuts(
+    settings: &Settings,
+    previous: Option<&Settings>,
+    restoring: bool,
+    mut registered: impl FnMut(Shortcut) -> bool,
+    mut register: impl FnMut(Shortcut) -> Result<(), String>,
+    mut unregister: impl FnMut(Shortcut) -> Result<(), String>,
+) -> Vec<String> {
     let mut errors = Vec::new();
-    let mut taken: Vec<Shortcut> = Vec::new();
+    let mut wanted = Vec::new();
     for (_, keys) in hotkeys(settings) {
-        let shortcut: Shortcut = match keys.parse() {
+        let shortcut = match keys.parse::<Shortcut>() {
             Ok(s) => s,
             Err(e) => {
                 errors.push(format!("не понимаю сочетание «{keys}»: {e}"));
                 continue;
             }
         };
-        if taken.contains(&shortcut) {
+        if wanted.contains(&shortcut) {
             errors.push(format!("сочетание «{keys}» назначено дважды"));
             continue;
         }
-        match gs.register(shortcut) {
-            Ok(()) => taken.push(shortcut),
-            Err(e) => errors.push(format!("сочетание «{keys}» недоступно, возможно, уже занято: {e}")),
+        wanted.push(shortcut);
+        if !registered(shortcut) {
+            if let Err(e) = register(shortcut) {
+                errors.push(format!("сочетание «{keys}» недоступно, возможно, уже занято: {e}"));
+            }
+        }
+    }
+    // The caller will reconcile any additions against the old settings
+    // on failure. Do not give up the old bindings while a new one is busy.
+    // During rollback, release provisional keys even if one old key is still occupied.
+    if !restoring && !errors.is_empty() {
+        return errors;
+    }
+    if let Some(old) = previous {
+        for (_, keys) in hotkeys(old) {
+            let Ok(shortcut) = keys.parse::<Shortcut>() else { continue };
+            if !wanted.contains(&shortcut) && registered(shortcut) {
+                if let Err(e) = unregister(shortcut) {
+                    errors.push(format!("не удалось освободить «{keys}»: {e}"));
+                }
+            }
         }
     }
     errors
+}
+
+fn register_hotkeys(app: &AppHandle, settings: &Settings, previous: Option<&Settings>, restoring: bool) -> Vec<String> {
+    let gs = app.global_shortcut();
+    sync_shortcuts(
+        settings, previous, restoring,
+        |s| gs.is_registered(s),
+        |s| gs.register(s).map_err(|e| e.to_string()),
+        |s| gs.unregister(s).map_err(|e| e.to_string()),
+    )
 }
 
 fn on_hotkey(app: &AppHandle, pressed: &Shortcut) {
@@ -518,9 +553,10 @@ fn on_hotkey(app: &AppHandle, pressed: &Shortcut) {
 fn take_files(app: &AppHandle, paths: &[std::path::PathBuf]) {
     let shared = app.state::<Shared>();
     let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    if lock(&shared.files).add(&paths, state::now_ms()) > 0 {
+    if lock(&shared.files).add_cached(&paths, state::now_ms()) > 0 {
         state::emit_files(app);
         state::open_island(app, Some("files"), 4_000, false);
+        state::refresh_files(app);
     }
 }
 
@@ -543,16 +579,16 @@ fn files_clear(app: AppHandle, state: State<'_, Shared>) {
 /// Looks at the disk again (the tab was opened): sizes, missing files.
 #[tauri::command]
 fn files_refresh(app: AppHandle) {
-    state::emit_files(&app);
+    state::refresh_files(&app);
 }
 
 /// Opens the file in its program.
 #[tauri::command]
-fn files_open(id: u64, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
+async fn files_open(id: u64, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
     let path = file_path(id, &state)?;
     if !std::path::Path::new(&path).exists() {
-        state::emit_files(&app);
-        return Err("файла больше нет на этом месте".into());
+        state::refresh_files(&app);
+        return Err("Файл сейчас недоступен. Проверьте путь и подключение.".into());
     }
     if !win::shell_open(&path) {
         return Err("не удалось открыть файл".into());
@@ -563,7 +599,7 @@ fn files_open(id: u64, app: AppHandle, state: State<'_, Shared>) -> Result<(), S
 
 /// Shows the file in Explorer.
 #[tauri::command]
-fn files_reveal(id: u64, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
+async fn files_reveal(id: u64, app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
     let path = file_path(id, &state)?;
     if !win::reveal(&path) {
         return Err("не удалось открыть папку".into());
@@ -603,6 +639,46 @@ fn save_with_hotkeys(
         return Err(reason);
     }
     Ok(new)
+}
+
+#[cfg(test)]
+#[test]
+fn unchanged_bindings_survive_a_shortcut_swap() {
+    let old = Settings::default();
+    let swapped = Settings { hotkey: old.history_hotkey.clone(), history_hotkey: old.hotkey.clone(), ..old.clone() };
+    let errors = sync_shortcuts(&swapped, Some(&old), false, |_| true, |_| panic!("unexpected registration"), |_| panic!("lost shortcut"));
+    assert!(errors.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn rejected_hotkey_does_not_release_existing_bindings() {
+    let old = Settings::default();
+    let requested = Settings { hotkey: "Ctrl+Alt+U".into(), ..old.clone() };
+    let errors = sync_shortcuts(
+        &requested, Some(&old), false,
+        |s| s != "Ctrl+Alt+U".parse::<Shortcut>().unwrap(),
+        |_| Err("occupied".into()), |_| panic!("existing binding released"),
+    );
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("occupied"));
+}
+
+#[cfg(test)]
+#[test]
+fn rollback_releases_provisional_keys_even_if_an_old_one_is_unavailable() {
+    let old = Settings::default();
+    let draft = Settings { hotkey: "Ctrl+Alt+U".into(), ..old.clone() };
+    let provisional = draft.hotkey.parse::<Shortcut>().unwrap();
+    let mut released = Vec::new();
+    let errors = sync_shortcuts(
+        &old, Some(&draft), true,
+        |s| s != old.hotkey.parse::<Shortcut>().unwrap(),
+        |_| Err("occupied".into()),
+        |s| { released.push(s); Ok(()) },
+    );
+    assert_eq!(errors.len(), 1);
+    assert_eq!(released, [provisional]);
 }
 
 #[cfg(test)]
@@ -653,8 +729,10 @@ fn save_settings(new: Settings, app: AppHandle, state: State<'_, Shared>) -> Res
     // Only publish the final outcome, including a rollback. Saving unrelated
     // settings never re-registers shortcuts and must not erase a warning.
     let mut effective = None;
+    let mut previous = lock(&state.settings).clone();
     let saved = save_with_hotkeys(&state.settings, new, &state.data_dir.join(SETTINGS_FILE), |s| {
-        let errors = register_hotkeys(&app, s);
+        let errors = register_hotkeys(&app, s, Some(&previous), effective.is_some());
+        previous = s.clone();
         effective = Some(errors.clone());
         errors
     });
@@ -857,7 +935,7 @@ pub fn run() {
             win::apply_styles(shared.hwnd(), true);
 
             let settings = lock(&shared.settings).clone();
-            let errors = register_hotkeys(&handle, &settings);
+            let errors = register_hotkeys(&handle, &settings, None, false);
             report_hotkeys(&handle, &shared, &errors);
             for e in errors {
                 eprintln!("hotkey: {e}");

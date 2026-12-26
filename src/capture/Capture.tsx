@@ -50,8 +50,8 @@ export function Capture() {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  // After a shelf write, retry only the outstanding copy or close.
-  const [retry, setRetry] = useState<{ copyId: string } | "close" | null>(null);
+  // A committed write must never be repeated, even when hiding the window fails.
+  const [retry, setRetry] = useState<{ copyId: string } | "close" | "sent" | null>(null);
   // «В проект…» is open under the bar.
   const [papka, setPapka] = useState(false);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
@@ -390,6 +390,10 @@ export function Capture() {
     run(async (current) => {
       if (retry) {
         closing.current = true;
+        if (retry === "sent") {
+          await api.captureClose();
+          return;
+        }
         if (retry !== "close") await api.shelfCopy(retry.copyId);
         await closeCopied(current);
         return;
@@ -433,7 +437,16 @@ export function Capture() {
       const png = await exportPng(typed ? [...shapes, typed] : shapes);
       if (seq !== loadSeq.current) throw new Error("Отправка отменена");
       closing.current = true;
-      return await api.papkaSendCapture(png, project, caption);
+      const receipt = await api.papkaSendCapture(png, project, caption);
+      if (seq !== loadSeq.current) throw new Error("Снимок сменился");
+      if (receipt.closeError !== null) {
+        setPapka(false);
+        setStatus(receipt.closeError);
+        setRetry("sent");
+        closing.current = false;
+        setBusy(false);
+      }
+      return receipt.name;
     } catch (e) {
       if (seq !== loadSeq.current) throw e;
       closing.current = false;
@@ -641,7 +654,7 @@ export function Capture() {
             ))}
           </div>
           <span className="ed-sep" />
-          <ToolOptions tool={tool} color={color} onColor={setColor} width={width} onWidth={setWidth} font={font} onFont={setFont} />
+          <ToolOptions wheelEnabled={!busy && !barAway && !papka} tool={tool} color={color} onColor={setColor} width={width} onWidth={setWidth} font={font} onFont={setFont} />
           <span className="ed-sep" />
           <div className="ed-group">
             <button className="ed-tool" title="Отменить (Ctrl+Z)" disabled={!shapes.length} onClick={undo}>
@@ -690,9 +703,10 @@ export function Capture() {
       {retry ? (
         <div className="cap-status cap-copy-retry" role="alert" onPointerDown={(e) => e.stopPropagation()}>
           <span title={status ?? undefined}>
-            {retry === "close" ? "Снимок скопирован. Не удалось закрыть окно." : "Снимок на полке, но не в буфере обмена."}
+            {retry === "sent" ? "Снимок отправлен в Papka. Не удалось закрыть окно." :
+              retry === "close" ? "Снимок скопирован. Не удалось закрыть окно." : "Снимок на полке, но не в буфере обмена."}
           </span>
-          {retry !== "close" && (
+          {typeof retry === "object" && (
             <button className="btn primary" disabled={busy} onClick={() => void done()}>Повторить копирование</button>
           )}
           <button className="btn" disabled={busy} onClick={cancel}>Закрыть</button>

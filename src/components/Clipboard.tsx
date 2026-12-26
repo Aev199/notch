@@ -34,7 +34,9 @@ export function Clipboard({ entries, focusSeq, onError, onNotice }: Props) {
     memory.handledFocus = focusSeq;
     setQuery("");
     setSelectedId(null);
-    search.current?.focus();
+    // The native history hotkey requested focus even for an empty list.
+    if (search.current) search.current.focus();
+    else void api.endInput();
   }, [focusSeq]);
 
   const shown = useMemo(() => {

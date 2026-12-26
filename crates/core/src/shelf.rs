@@ -7,7 +7,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 
@@ -47,7 +46,8 @@ pub struct Shelf {
     dir: PathBuf,
     limit: usize,
     items: Vec<ShelfItem>,
-    last_hash: Option<u64>,
+    last_hash: Option<[u8; 32]>,
+    group_error: Option<String>,
     /// item id → group id
     groups: BTreeMap<String, String>,
     /// item id → pixel hash; kept in `hashes.json`. Screenshots saved by an
@@ -65,23 +65,9 @@ pub fn pixel_hash(width: u32, height: u32, rgba: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// Cheap fingerprint of an RGBA buffer, used to ignore the same image being
-/// put on the clipboard twice (for example, when we copy it back ourselves).
-pub fn fingerprint(width: u32, height: u32, rgba: &[u8]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (width, height, rgba.len()).hash(&mut hasher);
-    // Sample at most ~256k bytes: plenty to tell screenshots apart, still fast on 4K.
-    let step = (rgba.len() / 262_144).max(1);
-    for chunk in rgba.chunks(4).step_by(step) {
-        chunk.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
 /// A clipboard image turned into PNG bytes (full size and thumbnail).
 #[derive(Debug)]
 pub struct Encoded {
-    pub hash: u64,
     pub pixels: [u8; 32],
     pub width: u32,
     pub height: u32,
@@ -92,8 +78,22 @@ pub struct Encoded {
 /// PNG-encodes raw RGBA. Slow for big screenshots (hundreds of ms on 4K),
 /// so it does not need — and must not hold — the shelf lock.
 pub fn encode(width: u32, height: u32, rgba: Vec<u8>) -> Result<Encoded, String> {
-    let hash = fingerprint(width, height, &rgba);
     let pixels = pixel_hash(width, height, &rgba);
+    encode_pixels(width, height, rgba, pixels)
+}
+
+/// Check every pixel before dropping a capture. Only the lookup needs a lock.
+pub fn encode_if_new(
+    width: u32, height: u32, rgba: Vec<u8>, duplicate: impl FnOnce([u8; 32]) -> bool,
+) -> Result<Option<Encoded>, String> {
+    let pixels = pixel_hash(width, height, &rgba);
+    if duplicate(pixels) {
+        return Ok(None);
+    }
+    encode_pixels(width, height, rgba, pixels).map(Some)
+}
+
+fn encode_pixels(width: u32, height: u32, rgba: Vec<u8>, pixels: [u8; 32]) -> Result<Encoded, String> {
     let buffer: ImageBuffer<Rgba<u8>, Vec<u8>> =
         ImageBuffer::from_raw(width, height, rgba).ok_or("размер изображения не совпадает с данными")?;
     let mut png = Vec::new();
@@ -103,7 +103,7 @@ pub fn encode(width: u32, height: u32, rgba: Vec<u8>) -> Result<Encoded, String>
         if width <= THUMB_SIZE && height <= THUMB_SIZE { img } else { img.resize(THUMB_SIZE, THUMB_SIZE, FilterType::Triangle) };
     let mut thumb = Vec::new();
     thumb_img.write_to(&mut Cursor::new(&mut thumb), ImageFormat::Png).map_err(|e| e.to_string())?;
-    Ok(Encoded { hash, pixels, width, height, png, thumb })
+    Ok(Encoded { pixels, width, height, png, thumb })
 }
 
 /// PNG bytes → `(width, height, rgba)`.
@@ -124,7 +124,6 @@ pub fn encode_png_rgba(png: &[u8]) -> Result<(Encoded, Vec<u8>), String> {
     let img = image::load_from_memory_with_format(png, ImageFormat::Png).map_err(|e| format!("не PNG: {e}"))?;
     let (width, height) = (img.width(), img.height());
     let rgba = img.to_rgba8();
-    let hash = fingerprint(width, height, rgba.as_raw());
     let pixels = pixel_hash(width, height, rgba.as_raw());
     let thumb_img = if width <= THUMB_SIZE && height <= THUMB_SIZE {
         img
@@ -133,7 +132,7 @@ pub fn encode_png_rgba(png: &[u8]) -> Result<(Encoded, Vec<u8>), String> {
     };
     let mut thumb = Vec::new();
     thumb_img.write_to(&mut Cursor::new(&mut thumb), ImageFormat::Png).map_err(|e| e.to_string())?;
-    Ok((Encoded { hash, pixels, width, height, png: png.to_vec(), thumb }, rgba.into_raw()))
+    Ok((Encoded { pixels, width, height, png: png.to_vec(), thumb }, rgba.into_raw()))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -202,6 +201,7 @@ impl Shelf {
             limit: limit.max(1),
             items: Vec::new(),
             last_hash: None,
+            group_error: None,
             groups: BTreeMap::new(),
             pixel_hashes: HashMap::new(),
         };
@@ -231,7 +231,7 @@ impl Shelf {
 
     /// Marks an image as "already seen" so the next clipboard update with the
     /// same pixels is ignored.
-    pub fn remember(&mut self, hash: u64) {
+    pub fn remember(&mut self, hash: [u8; 32]) {
         self.last_hash = Some(hash);
     }
 
@@ -294,10 +294,15 @@ impl Shelf {
             .unwrap_or_default();
     }
 
-    fn save_groups(&self) {
-        if let Ok(json) = serde_json::to_vec_pretty(&self.groups) {
-            let _ = crate::settings::write_atomic(&self.dir.join(GROUPS_FILE), &json);
-        }
+    fn save_groups(&mut self) {
+        self.group_error = serde_json::to_vec_pretty(&self.groups)
+            .map_err(|e| e.to_string())
+            .and_then(|json| crate::settings::write_atomic(&self.dir.join(GROUPS_FILE), &json))
+            .err();
+    }
+
+    pub fn group_error(&self) -> Option<&str> {
+        self.group_error.as_deref()
     }
 
     fn sync_group_fields(&mut self) {
@@ -401,19 +406,17 @@ impl Shelf {
     }
 
     /// The same pixels were the last image seen (e.g. our own copy-back).
-    pub fn is_duplicate(&self, hash: u64) -> bool {
-        self.last_hash == Some(hash)
+    pub fn is_duplicate(&self, hash: [u8; 32]) -> bool {
+        self.last_hash == Some(hash) && self.pixel_hashes.values().any(|known| *known == hash)
     }
 
     /// Saves a clipboard image (raw RGBA) to the shelf. Returns `Ok(None)`
     /// when the same image was the last one seen. Convenience wrapper; the
-    /// app encodes with [`encode`] outside its lock and calls [`Shelf::insert`].
+    /// app uses [`encode_if_new`] outside its lock and calls [`Shelf::insert`].
     pub fn add_rgba(&mut self, width: u32, height: u32, rgba: Vec<u8>, now_ms: u64) -> Result<Option<ShelfItem>, String> {
-        let hash = fingerprint(width, height, &rgba);
-        if self.is_duplicate(hash) {
+        let Some(encoded) = encode_if_new(width, height, rgba, |hash| self.is_duplicate(hash))? else {
             return Ok(None);
-        }
-        let encoded = encode(width, height, rgba)?;
+        };
         self.insert(encoded, now_ms).map(Some)
     }
 
@@ -456,7 +459,7 @@ impl Shelf {
         }
         let (full, thumb_path) = self.paths(&stem);
         write_pair(&full, &thumb_path, &enc).map_err(|e| e.to_string())?;
-        self.last_hash = Some(enc.hash);
+        self.last_hash = Some(enc.pixels);
         let item = ShelfItem {
             id: stem,
             path: full.to_string_lossy().to_string(),
@@ -563,6 +566,52 @@ mod tests {
 
     fn pixels(w: u32, h: u32, seed: u8) -> Vec<u8> {
         (0..w * h * 4).map(|i| (i as u8).wrapping_add(seed)).collect()
+    }
+
+    #[test]
+    fn full_resolution_line_is_not_a_duplicate() {
+        let mut rgba = vec![0; 3840 * 2160 * 4];
+        let before = pixel_hash(3840, 2160, &rgba);
+        for y in 100..200 {
+            let start = (3840 * y + 1) * 4;
+            rgba[start..start + 4].fill(255);
+        }
+        assert_ne!(before, pixel_hash(3840, 2160, &rgba));
+    }
+
+    #[test]
+    fn small_changes_and_recapture_after_deletion() {
+        let dir = temp_dir("recapture");
+        let mut shelf = Shelf::open(&dir, 4).unwrap();
+        // At 512x256 the old sampler visited only even pixels.
+        let mut rgba = vec![0; 512 * 256 * 4];
+        let a = shelf.add_rgba(512, 256, rgba.clone(), 1).unwrap().unwrap();
+        rgba[4..8].fill(255);
+        let b = shelf.add_rgba(512, 256, rgba.clone(), 2).unwrap().unwrap();
+        assert!(shelf.add_rgba(512, 256, rgba.clone(), 3).unwrap().is_none());
+        assert!(shelf.remove(&b.id));
+        let c = shelf.add_rgba(512, 256, rgba.clone(), 4).unwrap().unwrap();
+        let group = shelf.group(&[a.id], &c.id, 5).unwrap();
+        assert_eq!(shelf.remove_group(&group), 2);
+        assert!(shelf.add_rgba(512, 256, rgba.clone(), 6).unwrap().is_some());
+        assert_eq!(shelf.clear(false), 0);
+        assert!(shelf.add_rgba(512, 256, rgba, 7).unwrap().is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn group_write_error_clears_after_recovery() {
+        let dir = temp_dir("group-write");
+        let mut shelf = Shelf::open(&dir, 4).unwrap();
+        let a = shelf.add_rgba(2, 2, pixels(2, 2, 1), 1).unwrap().unwrap();
+        let b = shelf.add_rgba(2, 2, pixels(2, 2, 2), 2).unwrap().unwrap();
+        fs::create_dir(dir.join(GROUPS_FILE)).unwrap();
+        shelf.group(&[a.id], &b.id, 3).unwrap();
+        assert!(shelf.group_error().is_some());
+        fs::remove_dir(dir.join(GROUPS_FILE)).unwrap();
+        assert!(shelf.ungroup(&b.id));
+        assert!(shelf.group_error().is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -782,7 +831,7 @@ mod tests {
         let png = enc.png.clone();
         let again = encode_png(&png).unwrap();
         assert_eq!((again.width, again.height), (300, 100));
-        assert_eq!(again.hash, enc.hash);
+        assert_eq!(again.pixels, enc.pixels);
         let item = shelf.insert(again, 50).unwrap();
         assert_eq!(fs::read(&item.path).unwrap(), png);
         assert!(encode_png(b"not a png").is_err());

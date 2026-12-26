@@ -15,7 +15,7 @@ import {
   type TranslateRequest,
   type UpdateStatus,
 } from "./lib/api";
-import { translateOffline } from "./lib/offline";
+import { warmUp } from "./lib/offline";
 import { useMinuteTick } from "./lib/time";
 import { Shelf } from "./components/Shelf";
 import { Clipboard } from "./components/Clipboard";
@@ -36,9 +36,6 @@ const SIZES: Record<Mode, { width: number; height: number; radius: number }> = {
 /** Plain ease-out, no overshoot. */
 const EASE = [0.2, 0.8, 0.2, 1] as const;
 const RESIZE = { type: "tween" as const, ease: EASE, duration: 0.18 };
-/** The island's colour (--island) and the tint of a pulse on the strip. */
-const ISLAND_BG = "rgb(17, 17, 19)";
-const PULSE_BG = "rgb(138, 180, 255)";
 const TAB_LINE = { type: "tween" as const, ease: EASE, duration: 0.16 };
 
 /** Left to right as on screen; the gear is last. */
@@ -70,6 +67,7 @@ export default function App() {
   // Something was caught while the island is a thin strip: it stretches
   // and tints for a moment instead of waking up.
   const [pulse, setPulse] = useState(0);
+  const inputOwner = useRef<HTMLElement | null>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   // A file is being dragged over the island (the Files tab shows its place).
@@ -78,6 +76,7 @@ export default function App() {
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const flashTimer = useRef<number>();
   const toastTimer = useRef<number>();
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
   // One counter for every request to the translator, whatever its source.
   const requestSeq = useRef(0);
   // The island has just opened: its content comes in one after another.
@@ -95,7 +94,6 @@ export default function App() {
 
   useEffect(() => {
     void api.setIslandSize(SIZES.open.width, SIZES.open.height);
-    let warm: number | undefined;
     void api.updateInfo().then((i) => setUpdate((current) => current ?? i.status)).catch(() => {});
     void api.snapshot().then((s) => {
       // Keep just the paths. Live events, including an empty history,
@@ -108,26 +106,21 @@ export default function App() {
       setFiles((current) => current ?? s.files);
       setAutostart(s.autostart);
       setMode((current) => current ?? s.mode);
-      if (s.settings.provider === "offline") {
-        // Load the engine and both models in the background so the first
-        // double Ctrl+C is answered right away.
-        warm = window.setTimeout(() => {
-          translateOffline("привет", "ru", "en")
-            .then(() => translateOffline("hello", "en", "ru"))
-            .catch(() => {});
-        }, 1500);
-      }
     });
     const subs = [
       on<IslandEvent>("island", (e) => {
         setMode(e.mode);
         if (e.tab) setTab(e.tab);
         if (e.focus && e.tab === "clipboard") setClipFocus((n) => n + 1);
-        if (e.mode !== "open") (document.activeElement as HTMLElement | null)?.blur();
+        if (e.mode !== "open") {
+          inputOwner.current = null;
+          (document.activeElement as HTMLElement | null)?.blur();
+        }
       }),
       on<TextEntry[]>("texts", setTexts),
       on<ShelfItem[]>("shelf", setShelf),
       on<FileEntry[]>("files", setFiles),
+      on<string>("storage-warning", setStorageWarning),
       on<boolean>("file-drag", setFileDrag),
       on<TranslateRequest>("translate-request", (r) => setIncoming({ ...r, seq: ++requestSeq.current })),
       on<"shelf" | "clipboard">("captured", (kind) => {
@@ -145,14 +138,26 @@ export default function App() {
         requestAnimationFrame(() => requestAnimationFrame(() => (root.style.opacity = "")));
       }),
       on<boolean>("input-mode", (active) => {
-        if (!active) (document.activeElement as HTMLElement | null)?.blur();
+        if (!active) {
+          inputOwner.current = null;
+          (document.activeElement as HTMLElement | null)?.blur();
+        }
       }),
     ];
     return () => {
-      window.clearTimeout(warm);
       subs.forEach((p) => void p.then((off) => off()));
     };
   }, []);
+
+  useEffect(() => {
+    if (settings?.provider !== "offline") return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void warmUp(controller.signal).catch(() => {}), 1500);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [settings?.provider]);
 
   const showToast = (text: string, ok: boolean) => {
     const notice = { text, ok };
@@ -166,14 +171,25 @@ export default function App() {
   /** Something done, not wrong: «Отправлено в …». */
   const showNotice = (message: string) => showToast(message, true);
 
+  // A background save can fail while the island is folded or showing another notice.
+  useEffect(() => {
+    if (mode === "open" && storageWarning && !toast) {
+      showError(storageWarning);
+      setStorageWarning(null);
+    }
+  }, [mode, storageWarning, toast]);
+
   const size = SIZES[mode];
   const [pulsing, setPulsing] = useState(false);
   useEffect(() => {
-    if (!pulse) return;
+    if (!pulse || modeRef.current !== "thin") return;
     setPulsing(true);
     const t = window.setTimeout(() => setPulsing(false), 480);
     return () => window.clearTimeout(t);
   }, [pulse]);
+  useEffect(() => {
+    if (mode !== "thin") setPulsing(false);
+  }, [mode]);
   const stripPulse = pulsing && mode === "thin";
   const providerName = settings ? PROVIDER_NAMES[settings.provider] : "";
   const hasUpdate = updatePending(update);
@@ -184,6 +200,20 @@ export default function App() {
   const tabs = TABS.filter((t) => t.id !== "files" || filesOn);
   // The tab was switched off in the settings while it was open.
   const shownTab: Tab = tab === "files" && !filesOn ? "shelf" : tab;
+  // WebView2 can keep native focus when React removes an input. Observe
+  // child removal after commit, when a hotkey may already own a new field.
+  const island = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!island.current) return;
+    const observer = new MutationObserver(() => {
+      if (inputOwner.current && !inputOwner.current.isConnected) {
+        inputOwner.current = null;
+        void api.endInput();
+      }
+    });
+    observer.observe(island.current, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
   const slide = Math.sign(TAB_ORDER.indexOf(shownTab) - TAB_ORDER.indexOf(lastTab.current));
   useEffect(() => {
     lastTab.current = shownTab;
@@ -193,23 +223,25 @@ export default function App() {
     <>
       <div className="stage">
         <motion.div
-          className={`island is-${mode}`}
+          ref={island}
+          className={`island is-${mode}${stripPulse ? " strip-pulse" : ""}`}
           initial={false}
           animate={{
-            width: stripPulse ? [size.width, size.width + 36, size.width] : size.width,
+            width: size.width,
             height: size.height,
             borderBottomLeftRadius: size.radius,
             borderBottomRightRadius: size.radius,
-            backgroundColor: stripPulse ? [ISLAND_BG, PULSE_BG, ISLAND_BG] : ISLAND_BG,
           }}
-          transition={stripPulse ? { duration: 0.46, times: [0, 0.35, 1], ease: EASE } : RESIZE}
+          transition={RESIZE}
           onFocusCapture={(e) => {
             const el = e.target as HTMLElement;
-            if (el.matches("input, textarea, select")) void api.beginInput();
+            if (el.matches("input, textarea, select")) {
+              inputOwner.current = el;
+              void api.beginInput();
+            }
           }}
           onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              void api.endInput();
+            if (e.key === "Escape" && !e.nativeEvent.isComposing) {
               void api.close();
             }
           }}

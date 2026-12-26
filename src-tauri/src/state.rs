@@ -39,6 +39,9 @@ pub struct App {
     pub shelf: Mutex<Shelf>,
     /// Files dropped on the notch (paths only).
     pub files: Mutex<FileShelf>,
+    file_write: Mutex<()>,
+    // None = idle, Some(false) = scanning, Some(true) = one more scan queued.
+    file_scan: Mutex<Option<bool>>,
     /// The frozen screen the capture window is showing, until it closes.
     pub capture: Mutex<Option<win::Screen>>,
     /// The program and window PrintScreen was pressed over, for «В проект…».
@@ -83,6 +86,8 @@ impl App {
         Self {
             data_dir,
             files: Mutex::new(files),
+            file_write: Mutex::new(()),
+            file_scan: Mutex::new(None),
             capture: Mutex::new(None),
             capture_source: Mutex::new(Default::default()),
             settings: Mutex::new(settings),
@@ -173,21 +178,52 @@ pub fn emit_texts(app: &AppHandle) {
 
 pub fn emit_shelf(app: &AppHandle) {
     let shared = app.state::<Shared>();
-    let items = lock(&shared.shelf).items().to_vec();
+    let (items, error) = {
+        let shelf = lock(&shared.shelf);
+        (shelf.items().to_vec(), shelf.group_error().map(str::to_owned))
+    };
     let _ = app.emit("shelf", items);
+    if let Some(error) = error {
+        let _ = app.emit("storage-warning", format!("Группы снимков не сохранены. После перезапуска состав групп может измениться. {error}"));
+    }
 }
 
-/// Saves the file shelf and tells the UI (after a look at the disk: sizes,
-/// files that are gone).
+/// Serialize publication and local writes, but never probe a user path under a lock.
 pub fn emit_files(app: &AppHandle) {
     let shared = app.state::<Shared>();
-    let entries = {
-        let mut files = lock(&shared.files);
-        files.refresh();
-        files.save(&shared.files_path());
-        files.entries().to_vec()
-    };
-    let _ = app.emit("files", entries);
+    let _write = lock(&shared.file_write);
+    let snapshot = lock(&shared.files).clone();
+    let _ = app.emit("files", snapshot.entries());
+    if let Err(error) = snapshot.save(&shared.files_path()) {
+        let _ = app.emit("storage-warning", format!("Полка файлов не сохранена. После перезапуска список может измениться. {error}"));
+    }
+}
+
+pub fn refresh_files(app: &AppHandle) {
+    let shared = app.state::<Shared>().inner().clone();
+    {
+        let mut scan = lock(&shared.file_scan);
+        if scan.is_some() {
+            *scan = Some(true);
+            return;
+        }
+        *scan = Some(false);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || loop {
+        let mut checked = lock(&shared.files).clone();
+        checked.refresh();
+        let changed = lock(&shared.files).merge_metadata(&checked);
+        if changed {
+            emit_files(&app);
+        }
+        let mut scan = lock(&shared.file_scan);
+        if *scan != Some(true) {
+            *scan = None;
+            break;
+        }
+        *scan = Some(false);
+    });
 }
 
 /// Tells the UI about a mode change decided by the hover machine.

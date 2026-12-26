@@ -41,21 +41,31 @@ async function create(): Promise<Translator> {
   return new mod.LatencyOptimisedTranslator(options, new EmbeddedBacking(options));
 }
 
-/** Loads the engine in the background so the first translation is quick. */
-export function warmUp() {
-  translator ??= create();
-  translator.catch(() => (translator = null));
+async function getEngine(): Promise<Translator> {
+  const pending = translator ??= create();
+  try {
+    return await pending;
+  } catch (e) {
+    if (translator === pending) translator = null;
+    throw e;
+  }
+}
+
+// Bergamot has just one pending slot. Background requests cannot be queued
+// after a user request, even when it arrives during engine initialization.
+let userRequested = false;
+export async function warmUp(signal: AbortSignal) {
+  if (translator || signal.aborted) return;
+  const engine = await getEngine();
+  for (const [from, to, text] of [["ru", "en", "привет"], ["en", "ru", "hello"]]) {
+    if (userRequested || signal.aborted) return;
+    await engine.translate({ from, to, text, html: false });
+  }
 }
 
 export async function translateOffline(text: string, from: Lang, to: Lang): Promise<string> {
-  translator ??= create();
-  let engine: Translator;
-  try {
-    engine = await translator;
-  } catch (e) {
-    translator = null;
-    throw e;
-  }
+  userRequested = true;
+  const engine = await getEngine();
   const result = await engine.translate({ from, to, text, html: false });
   return result.target.text;
 }

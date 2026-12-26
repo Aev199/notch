@@ -20,12 +20,17 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(200);
 /// (an option) the one the cursor is on.
 pub fn place_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else { return };
-    let follow = lock(&app.state::<Shared>().settings).follow_cursor;
-    let under_cursor = if follow { win::cursor_monitor() } else { None };
+    let shared = app.state::<Shared>();
+    let follow = lock(&shared.settings).follow_cursor;
+    // Pin an active island to its own display, but still recompute its
+    // geometry when that display changes resolution, DPI or disappears.
+    let pinned = follow && (lock(&shared.hover).is_expanded() || win::left_button_down());
+    let under_cursor = if follow && !pinned { win::cursor_monitor() } else { None };
     let (left, top, width, scale) = match under_cursor {
         Some((x, y, w, _, scale)) => (x, y, w, scale),
         None => {
-            let Ok(Some(monitor)) = window.primary_monitor() else { return };
+            let current = if pinned { window.current_monitor().ok().flatten() } else { None };
+            let Some(monitor) = current.or_else(|| window.primary_monitor().ok().flatten()) else { return };
             (monitor.position().x, monitor.position().y, monitor.size().width as i32, monitor.scale_factor())
         }
     };
@@ -134,7 +139,7 @@ fn run(app: AppHandle) {
         if let Some(t) = transition {
             announce(&app, t);
         }
-        let near = expanded || (cursor.1 - y) < NEAR_BAND * scale;
+        let near = expanded || stage.near_top(cursor, NEAR_BAND * scale);
         delay = if near { FAST } else { SLOW };
     }
 }
@@ -158,10 +163,8 @@ fn housekeeping(app: &AppHandle, shared: &Shared, hwnd: isize) -> bool {
     if !shared.hidden_for_fullscreen.load(Ordering::Relaxed) {
         // Follows resolution / DPI / primary-monitor changes. An open island
         // stays where it is (with "follow the cursor" it would jump away).
-        if !expanded {
-            place_window(app);
-        }
+        place_window(app);
         win::keep_topmost(hwnd);
     }
-    win::busy_fullscreen_active() || win::foreground_fills_monitor(hwnd)
+    win::busy_fullscreen_active(hwnd) || win::foreground_fills_monitor(hwnd)
 }

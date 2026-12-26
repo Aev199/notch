@@ -17,13 +17,18 @@ pub fn recognize(width: u32, height: u32, rgba: Vec<u8>) -> Result<OcrText, Stri
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
-    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
     let err = |e: windows::core::Error| format!("распознавание: {}", e.message());
     // WinRT needs an initialised apartment on this (fresh) thread.
-    unsafe {
-        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() };
+        }
     }
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(err)?;
+    let _apartment = Apartment;
 
     // The user's languages first; then Russian and English if their packs exist.
     let mut engines = Vec::new();
@@ -46,19 +51,29 @@ pub fn recognize(width: u32, height: u32, rgba: Vec<u8>) -> Result<OcrText, Stri
     let (w, h, bgra) = notch_core::ocr::prepare(width, height, rgba, max)?;
     let writer = DataWriter::new().map_err(err)?;
     writer.WriteBytes(&bgra).map_err(err)?;
+    drop(bgra);
     let buffer = writer.DetachBuffer().map_err(err)?;
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, w as i32, h as i32).map_err(err)?;
 
+    drop(buffer);
+    drop(writer);
+
     // Each engine reads its own script best; keep the longest result.
     let mut best: Option<OcrText> = None;
+    let mut recognized = std::collections::HashSet::new();
     for engine in engines {
+        let language = engine.RecognizerLanguage().and_then(|l| l.LanguageTag()).map(|t| t.to_string()).unwrap_or_default();
+        let key = language.to_ascii_lowercase();
+        if !key.is_empty() && recognized.contains(&key) {
+            continue;
+        }
         let Ok(result) = engine.RecognizeAsync(&bitmap).and_then(|op| op.join()) else { continue };
         let lines = result
             .Lines()
             .map(|lines| lines.into_iter().filter_map(|l| l.Text().ok()).map(|t| t.to_string()).collect::<Vec<_>>())
             .unwrap_or_default();
         let text = notch_core::ocr::join_lines(lines);
-        let language = engine.RecognizerLanguage().and_then(|l| l.LanguageTag()).map(|t| t.to_string()).unwrap_or_default();
+        if !text.is_empty() { recognized.insert(key); }
         let score = text.chars().filter(|c| c.is_alphanumeric()).count();
         if best.as_ref().is_none_or(|b| score > b.text.chars().filter(|c| c.is_alphanumeric()).count()) {
             best = Some(OcrText { text, language });

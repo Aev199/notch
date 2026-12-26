@@ -31,14 +31,25 @@ export function Updates({ onError }: { onError: (m: string) => void }) {
   const [info, setInfo] = useState<UpdateInfo | null>(null);
 
   useEffect(() => {
-    void api.updateInfo().then(setInfo);
-    const off = on<UpdateStatus>("update", (status) => setInfo((i) => (i ? { ...i, status } : i)));
-    return () => void off.then((f) => f());
+    let active = true;
+    let latest: UpdateStatus | undefined;
+    const off = on<UpdateStatus>("update", (status) => {
+      latest = status;
+      if (active) setInfo((i) => (i ? { ...i, status } : i));
+    });
+    void off.then(() => api.updateInfo()).then((initial) => {
+      if (active) setInfo({ ...initial, status: latest ?? initial.status });
+    }).catch((e) => { if (active) onError(errorText(e)); });
+    return () => {
+      active = false;
+      void off.then((f) => f()).catch(() => {});
+    };
   }, []);
 
   if (!info) return null;
   const s = info.status;
   const run = (p: Promise<unknown>) => void p.catch((e) => onError(errorText(e)));
+  const busy = s.state === "checking" || s.state === "downloading" || s.state === "ready";
   const line = describe(s);
   const notes = s.state === "available" ? s.update.notes : [];
 
@@ -72,17 +83,17 @@ export function Updates({ onError }: { onError: (m: string) => void }) {
             Скачать в браузере
           </button>
         )}
-        {s.state !== "checking" && s.state !== "downloading" && s.state !== "ready" && (
+        {!busy && (
           <button className="btn" onClick={() => run(api.updateCheck())}>
             Проверить
           </button>
         )}
-        {s.state !== "offline" && s.state !== "failed" && s.state !== "ready" && s.state !== "available" && (
+        {!busy && s.state !== "watching" && s.state !== "offline" && s.state !== "failed" && s.state !== "available" && (
           <button className="btn" onClick={() => run(api.updateBrowser())} title={info.browserUrl}>
             Скачать в браузере
           </button>
         )}
-        {info.hasPrevious && s.state !== "ready" && (
+        {info.hasPrevious && !busy && s.state !== "watching" && (
           <button className="btn" onClick={() => run(api.updateRollback())} title="Поменять местами notch.exe и notch.old.exe и перезапустить">
             Вернуть предыдущую
           </button>

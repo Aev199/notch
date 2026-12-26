@@ -18,6 +18,11 @@ impl Rect {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
     }
 
+    /// The fast poll band belongs to this stage, not to the whole desktop.
+    pub fn near_top(&self, (x, y): (f64, f64), band: f64) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + band
+    }
+
     pub fn inflate(&self, by: f64) -> Rect {
         Rect { x: self.x - by, y: self.y - by, w: self.w + by * 2.0, h: self.h + by * 2.0 }
     }
@@ -347,6 +352,15 @@ mod tests {
 
     fn slow() -> Timing {
         Timing { open_delay_ms: 120, ..Timing::default() }
+    }
+
+    #[test]
+    fn fast_polling_respects_negative_and_stacked_monitor_coordinates() {
+        let stage = Rect { x: -1200.0, y: -900.0, w: 810.0, h: 420.0 };
+        assert!(stage.near_top((-1199.0, -900.0), 180.0));
+        assert!(!stage.near_top((-1100.0, -901.0), 180.0));
+        assert!(!stage.near_top((0.0, -870.0), 180.0));
+        assert!(!stage.near_top((-1100.0, -720.0), 180.0));
     }
 
     #[test]

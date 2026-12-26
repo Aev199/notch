@@ -19,6 +19,25 @@ export const MARK_TOOLS: { id: MarkTool; key: string; title: string }[] = [
 /** Tools whose stroke width the slider sets. */
 export const STROKE_TOOLS: string[] = ["pen", "marker", "line", "arrow", "rect", "step", "blur"];
 
+/** One notch per mouse tick. Combine fractional touchpad deltas in a
+ * continuous gesture, without delaying its first step or a reversal. */
+export function sizeWheel() {
+  let last = -Infinity;
+  let direction = 0;
+  let distance = 0;
+  return (e: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" | "timeStamp">): 1 | -1 | 0 | null => {
+    if (!e.deltaY || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return null;
+    const dir = e.deltaY < 0 ? 1 : -1;
+    const fresh = dir !== direction || e.timeStamp - last > 180;
+    direction = dir;
+    last = e.timeStamp;
+    distance += Math.abs(e.deltaY);
+    if (!fresh && e.deltaMode === 0 && distance < 48) return 0;
+    distance = 0;
+    return dir;
+  };
+}
+
 /** End point of a line from `a` towards `p`, turned to the nearest 45°. */
 export function snap45(a: Pt, p: Pt): Pt {
   const dx = p[0] - a[0];

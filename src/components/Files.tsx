@@ -69,7 +69,7 @@ export function Files({ entries, dropping, icon, onError, onNotice }: Props) {
     press.current = null;
     const file = entries.find((entry) => entry.id === p.entry.id && entry.path === p.entry.path);
     if (!file || file.missing) {
-      onError("файла больше нет на этом месте");
+      onError("Файл сейчас недоступен. Проверьте подключение и обновите список.");
       return;
     }
     void dragOut([p.entry.path]);
@@ -112,11 +112,14 @@ export function Files({ entries, dropping, icon, onError, onNotice }: Props) {
 
   return (
     <div className="files-wrap" onPointerMove={onPointerMove} onPointerLeave={cancelPress} onPointerCancel={cancelPress} onPointerUp={cancelPress}>
-      {present.length > 1 && (
+      {(present.length > 1 || present.length < entries.length) && (
         <div className="files-bar">
-          <span className="dim">{present.length} шт.</span>
+          <span className="dim">Доступно {present.length} из {entries.length}</span>
+          {present.length < entries.length && (
+            <button className="btn" onClick={() => void api.filesRefresh()}>Обновить</button>
+          )}
           <span className="push" />
-          <button
+          {present.length > 1 && <button
             className="btn grab"
             title="Вытащить все файлы разом в окно или папку"
             onPointerDown={(e) => {
@@ -124,7 +127,7 @@ export function Files({ entries, dropping, icon, onError, onNotice }: Props) {
             }}
           >
             Тащить все
-          </button>
+          </button>}
         </div>
       )}
       <motion.div layoutScroll className="files">
@@ -144,7 +147,7 @@ export function Files({ entries, dropping, icon, onError, onNotice }: Props) {
             <span className={`file-badge${entry.isDir ? " dir" : ""}`}>{entry.isDir ? <FolderIcon width={14} height={14} /> : extension(entry)}</span>
             <span className="file-main">
               <span className="file-name">{entry.name}</span>
-              <span className="file-path">{entry.missing ? "нет на месте: перемещён или удалён" : folder(entry.path)}</span>
+              <span className="file-path">{entry.missing ? "Сейчас недоступен" : folder(entry.path)}</span>
             </span>
             <span className="clip-meta">{entry.isDir || entry.missing ? timeAgo(entry.addedAt) : sizeText(entry.size)}</span>
             <span className="clip-actions">

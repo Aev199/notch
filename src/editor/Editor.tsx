@@ -84,18 +84,19 @@ export function Editor({ initialId }: { initialId: string }) {
   const [text, setText] = useState<TextDraft | null>(null);
   const [status, setStatus] = useState<{ message: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
-  const writing = useRef(false);
+  const transferring = useRef(false);
   // History snapshots are immutable. Only retry the clipboard for the
   // revision saved on the shelf; editing the picture needs a fresh save.
-  const [partial, setPartial] = useState<{ shapes: Shape[]; id: string; copied?: boolean } | null>(null);
+  const [partial, setPartial] = useState<{ shapes: Shape[]; id: string } | null>(null);
   const retryId = partial?.shapes === shapes ? partial.id : null;
-  const needsCopy = retryId && !partial?.copied;
+  const [savedRevision, setSavedRevision] = useState<Shape[] | null>(null);
+  const closeOnly = savedRevision === shapes;
   // Side panel: text found on the picture and its translation.
   const [panel, setPanel] = useState(false);
   const [ocrText, setOcrText] = useState("");
   const [ocr, setOcr] = useState<Job<null> | { state: "stale" }>({ state: "idle" });
   const [tr, setTr] = useState<Job<Translation>>({ state: "idle" });
-  const [provider, setProvider] = useState<Provider>("offline");
+  const provider = useRef<Provider>("offline");
   const ocrFrame = useRef(0);
   const trSeq = useRef(0);
   const trTimer = useRef<number>();
@@ -157,6 +158,7 @@ export function Editor({ initialId }: { initialId: string }) {
       setText(null);
       setId(shotId);
       setPartial(null);
+      setSavedRevision(null);
       setStatus(null);
       setOcrText("");
       setZoom(1);
@@ -165,7 +167,7 @@ export function Editor({ initialId }: { initialId: string }) {
       failure(e);
     }
     setDocumentKey(request);
-    writing.current = false;
+    transferring.current = false;
     setBusy(false);
     // Reveal only the latest frame, never a late response from a prior shot.
     await framesPresented(400, 3);
@@ -180,7 +182,26 @@ export function Editor({ initialId }: { initialId: string }) {
   }, [img]);
 
   useEffect(() => {
-    void api.snapshot().then((snap) => setProvider(snap.settings.provider)).catch(() => {});
+    let current = true;
+    let received = false;
+    const apply = (next: Provider) => {
+      if (!current || provider.current === next) return;
+      provider.current = next;
+      window.clearTimeout(trTimer.current);
+      trSeq.current++;
+      setTr({ state: "idle" });
+    };
+    const off = on<{ provider: Provider }>("settings", (settings) => {
+      received = true;
+      apply(settings.provider);
+    });
+    void api.getSettings().then((settings) => {
+      if (!received) apply(settings.provider);
+    }).catch(() => {});
+    return () => {
+      current = false;
+      void off.then((stop) => stop());
+    };
   }, []);
 
   useEffect(() => {
@@ -355,6 +376,34 @@ export function Editor({ initialId }: { initialId: string }) {
   const changedSinceRequest = () =>
     latestEdit.current.shapes !== shapes || latestEdit.current.text !== text || !!draft.current || !!grab.current;
 
+  // Pasted bitmaps are shared by undo/redo snapshots. Release them when
+  // the editor switches documents or closes, never during an undo.
+  const pasted = useRef(new Set<ImageBitmap>());
+  // Undo followed by a different edit discards the redo branch. Only then
+  // check which pasted images have become unreachable from the history.
+  const hadRedo = useRef(false);
+  useLayoutEffect(() => {
+    const discarded = hadRedo.current && !future.length;
+    hadRedo.current = future.length > 0;
+    if (!discarded || !pasted.current.size) return;
+    const unused = new Set(pasted.current);
+    for (const revision of [shapes, ...past]) {
+      for (const mark of revision) if (mark.t === "image") unused.delete(mark.src);
+      if (!unused.size) break;
+    }
+    for (const bitmap of unused) {
+      pasted.current.delete(bitmap);
+      bitmap.close();
+    }
+  }, [future, past, shapes]);
+  useLayoutEffect(() => {
+    const images = pasted.current;
+    return () => {
+      for (const bitmap of images) bitmap.close();
+      images.clear();
+    };
+  }, [img]);
+
   // ---- pictures on top -----------------------------------------------------
   /** Puts a picture in the middle of the visible area, at most half its size. */
   const placeImage = (bitmap: ImageBitmap) => {
@@ -367,6 +416,7 @@ export function Editor({ initialId }: { initialId: string }) {
     const k = Math.min(1, (c.w * 0.5) / bitmap.width, (c.h * 0.5) / bitmap.height);
     const w = bitmap.width * k;
     const h = bitmap.height * k;
+    pasted.current.add(bitmap);
     const s: Shape = { t: "image", src: bitmap, x: c.x + (c.w - w) / 2, y: c.y + (c.h - h) / 2, width: w, height: h };
     commit([...shapes, s]);
     setStatus(null);
@@ -374,10 +424,18 @@ export function Editor({ initialId }: { initialId: string }) {
     setTool("select");
   };
 
-  const pasteFromClipboard = async () => {
-    if (!isCurrent()) return;
+  // Keep save/copy and paste mutually exclusive until decoding finishes.
+  const pasteImage = async (item?: ShelfItem) => {
+    if (!isCurrent() || !img || transferring.current) return;
+    transferring.current = true;
+    setBusy(true);
     setPicker(null);
     try {
+      if (item) {
+        const bytes = await api.shelfImage(item.id);
+        if (isCurrent()) placeImage(await createImageBitmap(new Blob([bytes], { type: "image/png" })));
+        return;
+      }
       const raw = new Uint8Array(await invoke<ArrayBuffer>("clipboard_image"));
       if (!isCurrent()) return;
       const view = new DataView(raw.buffer);
@@ -387,6 +445,11 @@ export function Editor({ initialId }: { initialId: string }) {
       placeImage(await createImageBitmap(pixels));
     } catch (e) {
       if (isCurrent()) failure(e);
+    } finally {
+      if (isCurrent()) {
+        transferring.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -398,16 +461,6 @@ export function Editor({ initialId }: { initialId: string }) {
     try {
       const snap = await api.snapshot();
       if (isCurrent()) setPicker(snap.shelf.filter((s) => s.id !== id));
-    } catch (e) {
-      if (isCurrent()) failure(e);
-    }
-  };
-
-  const pasteFromShelf = async (item: ShelfItem) => {
-    setPicker(null);
-    try {
-      const bytes = await api.shelfImage(item.id);
-      if (isCurrent()) placeImage(await createImageBitmap(new Blob([bytes], { type: "image/png" })));
     } catch (e) {
       if (isCurrent()) failure(e);
     }
@@ -439,13 +492,20 @@ export function Editor({ initialId }: { initialId: string }) {
   // ---- output ------------------------------------------------------------
   /** PNG of the current crop; `bare` leaves the annotations out (for OCR). */
   const exportPng = async (bare = false): Promise<Uint8Array> => {
-    if (!img) throw new Error("картинка не загружена");
-    const keep = (s: Shape) => !bare || s.t === "crop" || s.t === "rotate";
-    const list = shapes.filter(keep);
+    if (!img || !base) throw new Error("картинка не загружена");
     const out = document.createElement("canvas");
-    const r = lastRotate(list);
-    render(out, bake(img, list.slice(0, r + 1), unit), list.slice(r + 1), null, unit);
+    if (bare) {
+      // OCR must not see annotations baked into the rotated preview.
+      const list = shapes.filter((s) => s.t === "crop" || s.t === "rotate");
+      const r = lastRotate(list);
+      const clean = bake(img, list.slice(0, r + 1), unit);
+      render(out, clean, list.slice(r + 1), null, unit);
+      if (clean instanceof HTMLCanvasElement) clean.width = 0;
+    } else {
+      render(out, base, segment, null, unit);
+    }
     const blob = await new Promise<Blob | null>((ok) => out.toBlob(ok, "image/png"));
+    out.width = 0;
     if (!blob) throw new Error("не удалось собрать PNG");
     return new Uint8Array(await blob.arrayBuffer());
   };
@@ -453,10 +513,14 @@ export function Editor({ initialId }: { initialId: string }) {
   const output = async (action: "save" | "copy") => {
     // A live crop is not yet in the export list. Keyboard shortcuts also
     // bypass the disabled buttons and must obey the same pending write.
-    if (!isCurrent() || !img || draft.current || grab.current || writing.current) return;
-    writing.current = true;
+    if (!isCurrent() || !img || draft.current || grab.current || transferring.current) return;
+    transferring.current = true;
     setBusy(true);
     try {
+      if (action === "save" && closeOnly) {
+        await getCurrentWindow().close();
+        return;
+      }
       if (action === "save" && retryId) {
         await api.shelfCopy(retryId);
       } else {
@@ -474,18 +538,23 @@ export function Editor({ initialId }: { initialId: string }) {
         }
       }
       if (!isCurrent()) return;
+      // A successful Ctrl+C also completes a previously partial save.
+      // Remember the actual exported revision even if the user edited it.
+      if (action === "save" || retryId) {
+        setSavedRevision(shapes);
+        setPartial(null);
+      }
       if (action === "save") {
         if (changedSinceRequest()) failure("Сохранена предыдущая версия. Новые правки ещё не сохранены.");
         else await getCurrentWindow().close();
       } else {
-        if (retryId) setPartial({ shapes, id: retryId, copied: true });
         flash("Скопировано в буфер");
       }
     } catch (e) {
       if (isCurrent()) failure(e);
     } finally {
       if (isCurrent()) {
-        writing.current = false;
+        transferring.current = false;
         setBusy(false);
       }
     }
@@ -513,10 +582,10 @@ export function Editor({ initialId }: { initialId: string }) {
     const seq = ++trSeq.current;
     setTr({ state: "busy" });
     try {
-      const value = await translate(source.trim(), provider);
+      const value = await translate(source.trim(), provider.current);
       if (seq === trSeq.current) setTr({ state: "done", value });
     } catch (e) {
-      if (seq === trSeq.current && !isSuperseded(e)) setTr({ state: "error", message: errorText(e) });
+      if (seq === trSeq.current) setTr(isSuperseded(e) ? { state: "idle" } : { state: "error", message: errorText(e) });
     }
   };
 
@@ -553,8 +622,10 @@ export function Editor({ initialId }: { initialId: string }) {
 
   const translateImage = async () => {
     setPanel(true);
+    // Never forward an old OCR job to a newly selected service.
+    const seq = trSeq.current;
     const source = ocr.state === "done" ? ocrText : await recognize();
-    if (source) void runTranslate(source);
+    if (source && seq === trSeq.current) void runTranslate(source);
   };
 
   const onOcrEdit = (value: string) => {
@@ -630,7 +701,7 @@ export function Editor({ initialId }: { initialId: string }) {
     const el = stage.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return; // plain wheel scrolls
+      if (!(e.ctrlKey || e.metaKey)) return; // ToolOptions handles plain wheel over the drawing.
       e.preventDefault();
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
     };
@@ -721,7 +792,7 @@ export function Editor({ initialId }: { initialId: string }) {
         if (!e.repeat) void output("copy");
       } else if (ctrl && e.code === "KeyV") {
         e.preventDefault();
-        void pasteFromClipboard();
+        void pasteImage();
       } else if (!ctrl && !e.altKey) {
         const t = TOOLS.find((x) => `Key${x.key}` === e.code);
         if (t) setTool(t.id);
@@ -759,7 +830,7 @@ export function Editor({ initialId }: { initialId: string }) {
           height: sel.height * scale,
         }
       : null;
-  const notice = status ?? (needsCopy ? { message: "Снимок на полке, но не в буфере обмена.", error: true } : null);
+  const notice = status ?? (retryId ? { message: "Снимок на полке, но не в буфере обмена.", error: true } : null);
 
   return (
     <div className="editor">
@@ -777,7 +848,7 @@ export function Editor({ initialId }: { initialId: string }) {
           ))}
         </div>
         <span className="ed-sep" />
-        <ToolOptions tool={tool} color={color} onColor={setColor} width={width} onWidth={setWidth} font={font} onFont={setFont} />
+        <ToolOptions wheelEnabled={!!img && !busy && !picker && !spaceDown} tool={tool} color={color} onColor={setColor} width={width} onWidth={setWidth} font={font} onFont={setFont} />
         <span className="ed-sep" />
         <div className="ed-group">
           <button className="ed-tool" title="Повернуть влево" disabled={!img} onClick={() => rotate(-1)}>
@@ -792,7 +863,7 @@ export function Editor({ initialId }: { initialId: string }) {
             </button>
             {picker && (
               <div className="ed-picker">
-                <button className="btn" onClick={() => void pasteFromClipboard()}>
+                <button className="btn" onClick={() => void pasteImage()}>
                   Из буфера обмена (Ctrl+V)
                 </button>
                 {picker.length === 0 ? (
@@ -800,7 +871,7 @@ export function Editor({ initialId }: { initialId: string }) {
                 ) : (
                   <div className="ed-picker-grid">
                     {picker.map((item) => (
-                      <button key={item.id} title={`${item.width}×${item.height}`} onClick={() => void pasteFromShelf(item)}>
+                      <button key={item.id} title={`${item.width}×${item.height}`} onClick={() => void pasteImage(item)}>
                         <img src={item.thumb} alt="" />
                       </button>
                     ))}
@@ -854,9 +925,9 @@ export function Editor({ initialId }: { initialId: string }) {
           className="btn primary"
           disabled={busy || !img}
           onClick={() => void output("save")}
-          title={needsCopy ? "Снимок на полке. Повторить копирование и закрыть (Ctrl+S)" : "На полку и в буфер (Ctrl+S). Без сохранения окно просто закрывается."}
+          title={closeOnly ? "Снимок сохранён. Повторить закрытие (Ctrl+S)" : retryId ? "Снимок на полке. Повторить копирование и закрыть (Ctrl+S)" : "На полку и в буфер (Ctrl+S). Без сохранения окно просто закрывается."}
         >
-          {needsCopy ? "Повторить копирование" : "Сохранить"}
+          {closeOnly ? "Закрыть" : retryId ? "Повторить копирование" : "Сохранить"}
         </button>
       </header>
       <div className="ed-body">

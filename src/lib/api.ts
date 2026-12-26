@@ -167,7 +167,7 @@ export const api = {
   setDragging: (dragging: boolean) => invoke("set_dragging", { dragging }),
   beginInput: () => invoke("begin_input"),
   endInput: () => invoke("end_input"),
-  translateOnline: (text: string) => invoke<Translation>("translate", { text }),
+  translateOnline: (text: string, provider: Provider) => invoke<Translation>("translate", { text, provider }),
   clipboardText: () => invoke<string | null>("clipboard_text"),
   /** Just the settings (the snapshot also carries every thumbnail). */
   getSettings: () => invoke<Settings>("get_settings"),
@@ -193,7 +193,7 @@ export const api = {
     invoke<string>("papka_send_file", { id, project: target.id, inbox: target.inbox, caption }),
   /** The capture's picture; headers carry ASCII only, so the caption is URI-encoded. */
   papkaSendCapture: (png: Uint8Array, target: PapkaProject, caption: string) =>
-    invoke<string>("papka_send_capture", png, {
+    invoke<{ name: string; closeError: string | null }>("papka_send_capture", png, {
       headers: {
         "x-papka-project": encodeURIComponent(target.id),
         "x-papka-inbox": encodeURIComponent(target.inbox),
