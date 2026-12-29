@@ -145,6 +145,8 @@ export default function App() {
       }),
     ];
     return () => {
+      window.clearTimeout(flashTimer.current);
+      window.clearTimeout(toastTimer.current);
       subs.forEach((p) => void p.then((off) => off()));
     };
   }, []);
@@ -193,7 +195,11 @@ export default function App() {
   const stripPulse = pulsing && mode === "thin";
   const providerName = settings ? PROVIDER_NAMES[settings.provider] : "";
   const hasUpdate = updatePending(update);
-  const gearTitle = hasUpdate ? "Настройки — есть обновление" : "Настройки";
+  const gearTitle = hotkeyIssue
+    ? `Настройки — ${hotkeyIssue}`
+    : hasUpdate
+      ? "Настройки — есть обновление"
+      : "Настройки";
   const gearBadge = hotkeyIssue ? " badge-dot hotkey-issue" : hasUpdate ? " badge-dot" : "";
   const counts: Record<string, number> = { shelf: shelf.length, files: files.length, clipboard: texts.length };
   const filesOn = settings?.filesShelf ?? false;

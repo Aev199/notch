@@ -28,10 +28,19 @@ html.is-editor #root {
   gap: 2px;
 }
 
+.ed-actions {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 .ed-sep {
   width: 1px;
   height: 20px;
-  margin: 0 4px;
+  margin: 0 2px;
   background: var(--line);
 }
 
@@ -304,7 +313,7 @@ html.is-editor #root {
 }
 
 .ed-width input {
-  width: 110px;
+  width: 80px;
   accent-color: var(--accent);
 }
 

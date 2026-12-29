@@ -103,6 +103,7 @@ export function Editor({ initialId }: { initialId: string }) {
 
   const canvas = useRef<HTMLCanvasElement>(null);
   const textField = useRef<HTMLTextAreaElement>(null);
+  const textCommitted = useRef(false);
   const draft = useRef<Shape | null>(null);
   const grab = useRef<Grab | null>(null);
   const editPointer = useRef<number | null>(null);
@@ -282,6 +283,7 @@ export function Editor({ initialId }: { initialId: string }) {
       // Keep the browser from moving focus to the canvas after this event;
       // the new text field takes it (see the effect below).
       e.preventDefault();
+      textCommitted.current = false;
       setText({ at: p, value: "" });
       return;
     }
@@ -479,6 +481,8 @@ export function Editor({ initialId }: { initialId: string }) {
 
   // ---- text --------------------------------------------------------------
   const commitText = () => {
+    if (textCommitted.current) return;
+    textCommitted.current = true;
     const mark = text && textMark(text.value, text.at, color, font);
     if (mark) add(mark);
     setText(null);
@@ -800,11 +804,14 @@ export function Editor({ initialId }: { initialId: string }) {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => e.code === "Space" && setSpaceDown(false);
+    const onBlur = () => setSpaceDown(false);
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
   });
 
@@ -904,31 +911,32 @@ export function Editor({ initialId }: { initialId: string }) {
             Перевести
           </button>
         </div>
-        <span className="push" />
-        {notice && (
-          <span className={notice.error ? "ed-status error" : "ed-status"} role={notice.error ? "alert" : "status"} title={notice.message}>
-            {notice.message}
-          </span>
-        )}
-        {cropBox && base && (cropBox.w !== base.width || cropBox.h !== base.height) && (
-          <span className="ed-status dim">
-            {cropBox.w}×{cropBox.h}
-          </span>
-        )}
-        <button className="btn" title="По размеру окна (Ctrl+0). Масштаб: Ctrl+колесо" onClick={() => setZoom(1)}>
-          {Math.round(scale * 100)}%
-        </button>
-        <button className="btn" disabled={busy || !img} onClick={() => void output("copy")} title="Копировать результат (Ctrl+C)">
-          Копировать
-        </button>
-        <button
-          className="btn primary"
-          disabled={busy || !img}
-          onClick={() => void output("save")}
-          title={closeOnly ? "Снимок сохранён. Повторить закрытие (Ctrl+S)" : retryId ? "Снимок на полке. Повторить копирование и закрыть (Ctrl+S)" : "На полку и в буфер (Ctrl+S). Без сохранения окно просто закрывается."}
-        >
-          {closeOnly ? "Закрыть" : retryId ? "Повторить копирование" : "Сохранить"}
-        </button>
+        <div className="ed-actions">
+          {notice && (
+            <span className={notice.error ? "ed-status error" : "ed-status"} role={notice.error ? "alert" : "status"} title={notice.message}>
+              {notice.message}
+            </span>
+          )}
+          {cropBox && base && (cropBox.w !== base.width || cropBox.h !== base.height) && (
+            <span className="ed-status dim">
+              {cropBox.w}×{cropBox.h}
+            </span>
+          )}
+          <button className="btn" title="По размеру окна (Ctrl+0). Масштаб: Ctrl+колесо" onClick={() => setZoom(1)}>
+            {Math.round(scale * 100)}%
+          </button>
+          <button className="btn" disabled={busy || !img} onClick={() => void output("copy")} title="Копировать результат (Ctrl+C)">
+            Копировать
+          </button>
+          <button
+            className="btn primary"
+            disabled={busy || !img}
+            onClick={() => void output("save")}
+            title={closeOnly ? "Снимок сохранён. Повторить закрытие (Ctrl+S)" : retryId ? "Снимок на полке. Повторить копирование и закрыть (Ctrl+S)" : "На полку и в буфер (Ctrl+S). Без сохранения окно просто закрывается."}
+          >
+            {closeOnly ? "Закрыть" : retryId ? "Повторить копирование" : "Сохранить"}
+          </button>
+        </div>
       </header>
       <div className="ed-body">
         <main
@@ -976,6 +984,7 @@ export function Editor({ initialId }: { initialId: string }) {
                 className="ed-text"
                 style={textStyle()}
                 value={text.value}
+                cols={Math.max(8, ...text.value.split("\n").map((l) => l.length + 3))}
                 rows={Math.max(1, text.value.split("\n").length)}
                 placeholder="Текст"
                 onChange={(e) => setText({ ...text, value: e.target.value })}
@@ -984,6 +993,7 @@ export function Editor({ initialId }: { initialId: string }) {
                     e.preventDefault();
                     commitText();
                   } else if (e.key === "Escape") {
+                    textCommitted.current = true;
                     setText(null);
                   }
                 }}
